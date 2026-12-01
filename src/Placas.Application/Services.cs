@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Globalization;
 using Placas.Domain;
 
 namespace Placas.Application;
@@ -169,30 +170,118 @@ public static class GroupPlates
     }
 }
 
+public enum SpreadsheetFieldFormat { Text, Number, Currency, Date }
+
+public sealed record SpreadsheetMapping(string Field, int? ColumnIndex, SpreadsheetFieldFormat Format, bool Required);
+public sealed record SpreadsheetLine(int SourceRow, IReadOnlyList<object?> Cells);
+public sealed record SpreadsheetIssue(int SourceRow, string Field, string Message);
+public sealed record SpreadsheetPlateRow(int SourceRow, IReadOnlyDictionary<string, string> Values, int Copies, IReadOnlyList<SpreadsheetIssue> Issues);
+
+public static class SpreadsheetMapper
+{
+    private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
+
+    public static string NormalizeHeader(string value)
+    {
+        var normalized = value.Normalize(System.Text.NormalizationForm.FormD);
+        var chars = normalized.Where(c => System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark).Select(char.ToLowerInvariant);
+        return new string(chars.Where(char.IsLetterOrDigit).ToArray());
+    }
+
+    public static int? SuggestColumn(IReadOnlyList<string> headers, string field)
+    {
+        var key = NormalizeHeader(field);
+        for (var i = 0; i < headers.Count; i++)
+        {
+            var candidate = NormalizeHeader(headers[i]);
+            if (candidate == key || (!string.IsNullOrEmpty(candidate) && (candidate.Contains(key) || key.Contains(candidate))))
+                return i;
+        }
+        return null;
+    }
+
+    public static List<SpreadsheetPlateRow> Resolve(IReadOnlyList<SpreadsheetLine> lines, IReadOnlyList<SpreadsheetMapping> mappings, int? copiesColumn, CancellationToken cancellationToken = default)
+    {
+        var result = new List<SpreadsheetPlateRow>();
+        if (lines.Count > 2000) throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+        var totalCopies = 0;
+        foreach (var line in lines)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var issues = new List<SpreadsheetIssue>();
+            foreach (var mapping in mappings)
+            {
+                var raw = mapping.ColumnIndex is { } index && index < line.Cells.Count ? line.Cells[index] : null;
+                var text = CellText(raw);
+                if (mapping.Required && string.IsNullOrWhiteSpace(text))
+                { issues.Add(new(line.SourceRow, mapping.Field, "Campo obrigatório vazio.")); continue; }
+                if (string.IsNullOrWhiteSpace(text)) { values[mapping.Field] = ""; continue; }
+                try
+                {
+                    values[mapping.Field] = mapping.Format switch
+                    {
+                        SpreadsheetFieldFormat.Text => text,
+                        SpreadsheetFieldFormat.Number => ParseDecimal(text).ToString("0.########", Pt),
+                        SpreadsheetFieldFormat.Currency => ParseDecimal(text).ToString("C2", Pt),
+                        SpreadsheetFieldFormat.Date => ParseDate(text).ToString("dd/MM/yyyy", Pt),
+                        _ => text
+                    };
+                }
+                catch (Exception ex) when (ex is FormatException or OverflowException)
+                {
+                    issues.Add(new(line.SourceRow, mapping.Field, mapping.Format == SpreadsheetFieldFormat.Date ? "Data inválida; use dd/MM/yyyy." : "Valor numérico inválido."));
+                    values[mapping.Field] = text;
+                }
+            }
+            var copies = copiesColumn is { } copyIndex && copyIndex < line.Cells.Count ? ParseCopies(CellText(line.Cells[copyIndex])) : 1;
+            if (copies is < 1 or > 500) issues.Add(new(line.SourceRow, "Cópias", "Cópias inválidas; use 1–500."));
+            totalCopies += copies is >= 1 and <= 500 ? copies : 0;
+            result.Add(new(line.SourceRow, values, copies, issues));
+        }
+        if (totalCopies > 2000) throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+        return result;
+    }
+
+    public static bool TryParseDecimal(object? value, out decimal number)
+    { try { number = ParseDecimal(CellText(value)); return true; } catch (Exception ex) when (ex is FormatException or OverflowException) { number = 0; return false; } }
+
+    private static decimal ParseDecimal(string text)
+    {
+        text = text.Replace("R$", "", StringComparison.OrdinalIgnoreCase).Trim();
+        if (text.Length == 0) throw new FormatException();
+        return decimal.TryParse(text, NumberStyles.Number, Pt, out var pt) ? pt : decimal.Parse(text, NumberStyles.Number, CultureInfo.InvariantCulture);
+    }
+
+    private static int ParseCopies(string text) =>
+        string.IsNullOrWhiteSpace(text) ? 1 : int.TryParse(text, NumberStyles.Integer, Pt, out var copies) ? copies : 501;
+
+    private static DateOnly ParseDate(string text)
+    {
+        if (DateOnly.TryParseExact(text.Trim(), "dd/MM/yyyy", Pt, DateTimeStyles.None, out var date)) return date;
+        throw new FormatException();
+    }
+
+    public static string CellText(object? value) => value switch
+    {
+        null => "",
+        DateTime date => date.ToString("dd/MM/yyyy", Pt),
+        double number => number.ToString(Pt),
+        decimal number => number.ToString(Pt),
+        IFormattable formattable => formattable.ToString(null, Pt) ?? "",
+        _ => value.ToString()?.Trim() ?? ""
+    };
+}
+
 public sealed class BatchService
 {
-    public PrintBatch Create(
-        IEnumerable<PrintItem> selection,
-        PlateTemplate template,
-        DateOnly saleDate
-    )
+    public PrintBatch Create(IEnumerable<PrintItem> selection, PlateTemplate template, DateOnly saleDate)
     {
         PlateRules.ValidateTemplate(template);
-
         var items = selection.ToList();
-
-        if (items.Count == 0)
-            throw new InvalidOperationException(
-                "Selecione ao menos um produto."
-            );
-
-        if (items.Any(x => x.Copies is < 1 or > 500)
-            || items.Sum(x => x.Copies) > 2000)
-        {
-            throw new InvalidOperationException(
-                "Use 1–500 cópias por item e até 2.000 placas por lote."
-            );
-        }
+        if (items.Count == 0) throw new InvalidOperationException("Selecione ao menos um produto.");
+        if (items.Any(x => x.Copies is < 1 or > 500) || items.Sum(x => x.Copies) > 2000)
+            throw new InvalidOperationException("Use 1–500 cópias por item e até 2.000 placas por lote.");
 
         if (items.GroupBy(x => x.Product.Code)
             .Any(g => g.Count() > 1))
@@ -224,6 +313,26 @@ public sealed class BatchService
             snapshot,
             items
         );
+    }
+
+    public PrintBatch CreateSpreadsheet(
+        IEnumerable<SpreadsheetPlateRow> rows,
+        PlateTemplate template,
+        DateOnly saleDate)
+    {
+        PlateRules.ValidateTemplate(template);
+        var valid = rows.Where(x => x.Issues.Count == 0).ToList();
+        if (valid.Count == 0) throw new InvalidOperationException("Nenhuma linha válida para gerar o lote.");
+        if (valid.Any(x => x.Copies is < 1 or > 500))
+            throw new InvalidOperationException("Use 1–500 cópias por placa.");
+        if (valid.Sum(x => x.Copies) > 2000)
+            throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+        var snapshot = JsonSerializer.Deserialize<PlateTemplate>(JsonSerializer.Serialize(template))!;
+        var resolved = valid.Select(x => new ResolvedPlateItem(
+            new Dictionary<string, string>(x.Values, StringComparer.OrdinalIgnoreCase),
+            x.Copies)).ToList();
+        return new PrintBatch(Guid.NewGuid().ToString("N"), DateTimeOffset.Now, saleDate,
+            snapshot, [], "spreadsheet", resolved);
     }
 }
 

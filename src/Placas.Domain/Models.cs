@@ -51,9 +51,52 @@ public sealed record ImportIssue(string Sheet, int Row, string Message);
 public sealed record ImportBatch(string Hash, string FileName, List<PriceItem> Items, List<ImportIssue> Issues,
     List<FamilyInfo>? Families = null);
 public sealed record PrintItem(PriceItem Product, int Copies);
+public sealed record ResolvedPlateItem(IReadOnlyDictionary<string, string> Values, int Copies);
 public sealed record PrintBatch(string Id, DateTimeOffset CreatedAt, DateOnly SaleDate,
-    PlateTemplate Template, List<PrintItem> Items);
+    PlateTemplate Template, List<PrintItem> Items,
+    string BatchType = "catalog",
+    List<ResolvedPlateItem>? ResolvedItems = null);
 public sealed record HistoryEntry(string Id, string CreatedAt, string Status, string Detail, PrintBatch Batch);
+
+public sealed class PlateData
+{
+    private readonly IReadOnlyDictionary<string, string> values;
+
+    public PlateData(IReadOnlyDictionary<string, string> values) => this.values = values;
+
+    public string Get(string field) =>
+        values.TryGetValue(field, out var value) ? value : "";
+
+    public IReadOnlyDictionary<string, string> Snapshot() =>
+        new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase);
+
+    public static PlateData Catalog(PriceItem item)
+    {
+        var pt = CultureInfo.GetCultureInfo("pt-BR");
+        var condition = item.Quantity <= 1 ? "" : item.Rule switch
+        {
+            QuantityRule.BundleTotal => $"{item.Quantity.ToString("0.##", pt)} unidades por {item.Price.ToString("C2", pt)}",
+            QuantityRule.UnitPrice => $"Preço por unidade na compra de {item.Quantity.ToString("0.##", pt)}",
+            _ => "CONDIÇÃO NÃO CONFIRMADA"
+        };
+        return new PlateData(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["descricao"] = item.Description,
+            ["codigo"] = item.DisplayCode,
+            ["preco"] = item.Price.ToString("N2", pt),
+            ["preco_normal"] = item.NormalPrice?.ToString("N2", pt) ?? "",
+            ["inicio"] = item.Start?.ToString("dd/MM/yyyy") ?? "",
+            ["validade"] = item.End?.ToString("dd/MM/yyyy") ?? "",
+            ["condicao"] = condition,
+            ["quantidade"] = item.Quantity.ToString("0.##", pt),
+            ["familia"] = item.Family ?? "",
+            ["subdescricao"] = item.SubDescription ?? "",
+            ["descricao_familia"] = item.FamilyDescription ?? "",
+            ["inicio_curto"] = item.Start?.ToString("dd/MM") ?? "",
+            ["validade_curta"] = item.End?.ToString("dd/MM") ?? ""
+        });
+    }
+}
 
 public static class PlateShapes
 {
@@ -253,6 +296,7 @@ public sealed class PlateTemplate
     public double HeightMm { get; set; } = 135;
     public string Background { get; set; } = "#FFF03B";
     public List<PlateElement> Elements { get; set; } = [];
+    public List<string> CustomFields { get; set; } = [];
 
     public static PlateTemplate Default() => new()
     {
@@ -273,6 +317,9 @@ public static class PlateRules
 {
     private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
     public static readonly string[] Tokens = ["descricao", "codigo", "preco", "preco_normal","inicio", "validade", "condicao","quantidade","familia","subdescricao","descricao_familia","inicio_curto","validade_curta"];
+    public static IReadOnlySet<string> AllowedFields(PlateTemplate template) =>
+        new HashSet<string>(Tokens.Concat(template.CustomFields ?? []).Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase);
     public static void ValidateTemplate(PlateTemplate template)
     {
         if (template.SchemaVersion != 1 || string.IsNullOrWhiteSpace(template.Name))
@@ -306,8 +353,9 @@ public static class PlateRules
             if (e.TextStyles.OrderBy(style => style.Start).Zip(e.TextStyles.OrderBy(style => style.Start).Skip(1))
                 .Any(pair => pair.First.Start + pair.First.Length > pair.Second.Start))
                 throw new InvalidOperationException("Os intervalos de formatação do texto não podem se sobrepor.");
+            var allowed = AllowedFields(template);
             foreach (Match match in Regex.Matches(e.IsImage || !string.IsNullOrEmpty(e.Shape) ? "" : e.Text ?? "", @"\{([^{}]+)\}"))
-                if (!Tokens.Contains(match.Groups[1].Value))
+                if (!allowed.Contains(match.Groups[1].Value))
                     throw new InvalidOperationException($"Campo desconhecido: {match.Value}");
         }
     }
@@ -336,25 +384,26 @@ public static class PlateRules
 
     public static string Resolve(string text, PriceItem item)
     {
-        var condition = item.Quantity <= 1 ? "" : item.Rule switch
-        {
-            QuantityRule.BundleTotal => $"{item.Quantity.ToString("0.##", Pt)} unidades por {item.Price.ToString("C2", Pt)}",
-            QuantityRule.UnitPrice => $"Preço por unidade na compra de {item.Quantity.ToString("0.##", Pt)}",
-            _ => "CONDIÇÃO NÃO CONFIRMADA"
-        };
-        return text
-            .Replace("{descricao}", item.Description)
-            .Replace("{familia}", item.Family ?? "")
-            .Replace("{subdescricao}", item.SubDescription ?? "")
-            .Replace("{descricao_familia}", item.FamilyDescription ?? "")
-            .Replace("{codigo}", item.DisplayCode)
-            .Replace("{preco}", item.Price.ToString("N2", Pt))
-            .Replace("{preco_normal}", item.NormalPrice?.ToString("N2", Pt) ?? "")
-            .Replace("{quantidade}", item.Quantity.ToString("0.##", Pt))
-            .Replace("{validade}", item.End is { } end ? $"{end:dd/MM/yyyy}" : "")
-            .Replace("{condicao}", condition)
-            .Replace("{inicio}", item.Start is { } start ? $"{start:dd/MM/yyyy}" : "")
-            .Replace("{inicio_curto}", item.Start is { } shortStart ? $"{shortStart:dd/MM}" : "")
-            .Replace("{validade_curta}", item.End is { } shortEnd ? $"{shortEnd:dd/MM}" : "");
+        return Resolve(text, PlateData.Catalog(item));
+    }
+
+    public static string Resolve(string text, PlateData data)
+    {
+        var result = text;
+        foreach (Match match in Regex.Matches(text, @"\{([^{}]+)\}"))
+            result = result.Replace(match.Value, data.Get(match.Groups[1].Value));
+        return result;
+    }
+
+    public static bool TextFitsInElement(PlateElement element, string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return true;
+        var width = element.Width * 96 / 25.4;
+        var height = element.Height * 96 / 25.4;
+        var charsPerLine = Math.Max(1, width / (element.MinFontSize * 0.58));
+        var lines = text.Split('\n').Sum(part =>
+            Math.Max(1, (int)Math.Ceiling(Math.Max(1, part.Length) / charsPerLine)));
+        var lineHeight = element.MinFontSize * 1.25;
+        return lines * lineHeight <= height;
     }
 }

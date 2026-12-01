@@ -179,10 +179,13 @@ public sealed class PlateRenderer
     }
 
     public Border? Element(PlateElement element, PriceItem item, bool placeholders = false)
+        => Element(element, PlateData.Catalog(item), placeholders);
+
+    public Border? Element(PlateElement element, PlateData data, bool placeholders = false)
     {
-        if (element.IsImage) return ImageElement(element, item, placeholders);
+        if (element.IsImage) return null;
         if (!string.IsNullOrEmpty(element.Shape)) return ShapeElement(element);
-        var resolved = PlateRules.Resolve(element.Text, item);
+        var resolved = PlateRules.Resolve(element.Text, data);
         if (string.IsNullOrWhiteSpace(resolved) && element.Text.Contains('{'))
         {
             if (!placeholders) return null;
@@ -207,7 +210,7 @@ public sealed class PlateRenderer
             {
                 AddStyledRange(text, element, source, cursor, match.Index - cursor);
                 var token = match.Value;
-                var replacement = PlateRules.Resolve(token, item);
+                var replacement = PlateRules.Resolve(token, data);
                 if (placeholders && string.IsNullOrWhiteSpace(replacement)) replacement = token;
                 AddStyledRun(text, element, match.Index, replacement);
                 cursor = match.Index + match.Length;
@@ -225,6 +228,9 @@ public sealed class PlateRenderer
                 scale = Math.Max(minimumScale, scale - 1 / element.FontSize);
                 for (var index = 0; index < runs.Count; index++) runs[index].FontSize = originalSizes[index] * scale;
             }
+            text.Measure(new Size(text.Width, double.PositiveInfinity));
+            if (text.DesiredSize.Height > Dip(element.Height) + .01 || text.DesiredSize.Width > text.Width + .01)
+                throw new InvalidOperationException($"Texto não cabe no elemento em fonte mínima ({element.MinFontSize:0.#} pt): \"{resolved}\"");
         }
         else
         {
@@ -236,6 +242,9 @@ public sealed class PlateRenderer
                 if (text.FontSize <= element.MinFontSize) break;
                 text.FontSize = Math.Max(element.MinFontSize, text.FontSize - 1);
             }
+            text.Measure(new Size(text.Width, double.PositiveInfinity));
+            if (text.DesiredSize.Height > Dip(element.Height) + .01 || text.DesiredSize.Width > text.Width + .01)
+                throw new InvalidOperationException($"Texto não cabe no elemento em fonte mínima ({element.MinFontSize:0.#} pt): \"{resolved}\"");
         }
         text.VerticalAlignment = VerticalAlignment.Center;
         var textBox = new Border
@@ -252,12 +261,17 @@ public sealed class PlateRenderer
     }
 
     public Canvas Plate(PlateTemplate template, PriceItem item, bool placeholders = false)
+        => Plate(template, PlateData.Catalog(item), placeholders);
+
+    public Canvas Plate(PlateTemplate template, PlateData data, bool placeholders = false)
     {
         PlateRules.ValidateTemplate(template);
         var canvas = new Canvas { Width = Dip(template.WidthMm), Height = Dip(template.HeightMm), Background = Brush(template.Background), ClipToBounds = true };
         foreach (var element in template.Elements.OrderByDescending(x => x.IsImage))
         {
-            var box = Element(element, item, placeholders);
+            var box = element.IsImage
+                ? null
+                : Element(element, data, placeholders);
             if (box is null) continue;
             Canvas.SetLeft(box, Dip(element.X)); Canvas.SetTop(box, Dip(element.Y)); canvas.Children.Add(box);
         }
@@ -272,7 +286,9 @@ public sealed class PlateRenderer
         var (columns, rows) = Pagination.Grid(widthMm, heightMm, margins, gapMm, batch.Template);
         var document = new FixedDocument();
         document.DocumentPaginator.PageSize = new Size(Dip(widthMm), Dip(heightMm));
-        var products = batch.Items.SelectMany(x => Enumerable.Repeat(x.Product, x.Copies)).ToArray();
+        var products = batch.BatchType == "spreadsheet" && batch.ResolvedItems is not null
+            ? batch.ResolvedItems.SelectMany(x => Enumerable.Repeat(new PlateData(x.Values), x.Copies)).ToArray()
+            : batch.Items.SelectMany(x => Enumerable.Repeat(PlateData.Catalog(x.Product), x.Copies)).ToArray();
         var capacity = columns * rows;
         for (var offset = 0; offset < products.Length; offset += capacity)
         {
