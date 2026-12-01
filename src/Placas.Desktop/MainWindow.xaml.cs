@@ -125,6 +125,7 @@ public partial class MainWindow : MetroWindow
     private CancellationTokenSource? importCancellation;
     private string importReport = "Nenhuma importação realizada nesta sessão.";
     private PrintBatch? currentBatch;
+    private PrintBatch? spreadsheetBatch;
     private bool darkTheme;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -1422,10 +1423,237 @@ public partial class MainWindow : MetroWindow
         var date = SaleDate.SelectedDate ?? throw new InvalidOperationException("Escolha a data de venda.");
         return batchService.Create(basket.Select(x => new PrintItem(x.Item, x.Copies)), template, DateOnly.FromDateTime(date));
     }
+    private PrintBatch BuildCurrentBatch()
+    {
+        var batch = spreadsheetBatch ?? BuildBatch();
+        foreach (var element in batch.Template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
+        {
+            var plates = batch.BatchType == "spreadsheet" && batch.ResolvedItems is not null
+                ? batch.ResolvedItems.Select(x => new PlateData(x.Values))
+                : batch.Items.Select(x => PlateData.Catalog(x.Product));
+            foreach (var data in plates)
+            {
+                var text = PlateRules.Resolve(element.Text, data);
+                if (!PlateRules.TextFitsInElement(element, text))
+                    throw new InvalidOperationException($"Texto não cabe na fonte mínima no campo da placa: \"{text}\"");
+            }
+        }
+        return batch;
+    }
+
+    private async void SpreadsheetBatchClick(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFileDialog
+        {
+            Title = "Escolher planilha",
+            Filter = "Planilhas|*.xlsx;*.xls;*.csv",
+            Multiselect = false
+        };
+        if (dialog.ShowDialog(this) != true) return;
+
+        var path = dialog.FileName;
+        SpreadsheetData? data = null;
+        IReadOnlyList<SpreadsheetPlateRow> resolved = [];
+        var window = new Window
+        {
+            Owner = this,
+            Title = "Criação em massa por planilha",
+            Width = Math.Min(1100, SystemParameters.WorkArea.Width),
+            Height = Math.Min(720, SystemParameters.WorkArea.Height),
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var root = new DockPanel { Margin = new Thickness(12) };
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+        controls.Children.Add(new TextBlock { Text = "Aba:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        var sheets = new ComboBox { Width = 180 };
+        controls.Children.Add(sheets);
+        controls.Children.Add(new TextBlock { Text = "Linha do cabeçalho:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
+        var headerRow = new ComboBox { Width = 80 };
+        controls.Children.Add(headerRow);
+        controls.Children.Add(new TextBlock { Text = "Layout:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
+        var layout = new ComboBox { Width = 220, DisplayMemberPath = "Name", ItemsSource = store.Templates() };
+        layout.SelectedIndex = 0;
+        controls.Children.Add(layout);
+        controls.Children.Add(new TextBlock { Text = "Cópias (coluna):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
+        var copies = new ComboBox { Width = 180 };
+        copies.Items.Add("(não usar; padrão 1)");
+        controls.Children.Add(copies);
+        DockPanel.SetDock(controls, Dock.Top);
+        root.Children.Add(controls);
+
+        var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
+        var status = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap };
+        var create = new Button { Content = "Gerar lote", Style = (Style)FindResource("PrimaryButton"), IsEnabled = false };
+        var cancel = new Button { Content = "Fechar", IsCancel = true, Margin = new Thickness(6, 0, 0, 0) };
+        bottom.Children.Add(status); bottom.Children.Add(create); bottom.Children.Add(cancel);
+        DockPanel.SetDock(bottom, Dock.Bottom);
+        root.Children.Add(bottom);
+
+        var mappingPanel = new StackPanel { MaxWidth = 350 };
+        var preview = new DataGrid { IsReadOnly = true, AutoGenerateColumns = true, MaxHeight = 420 };
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(350) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(mappingPanel, 0); Grid.SetColumn(preview, 1);
+        grid.Children.Add(mappingPanel); grid.Children.Add(preview);
+        root.Children.Add(grid);
+
+        var mappings = new Dictionary<string, (ComboBox Column, ComboBox Format, CheckBox Required)>();
+        var fieldFormatCombo = new Func<ComboBox>(() =>
+        {
+            var combo = new ComboBox();
+            foreach (var item in Enum.GetNames<SpreadsheetFieldFormat>())
+                combo.Items.Add(item);
+            combo.SelectedIndex = 0;
+            return combo;
+        });
+
+        Action reload = () => { };
+        void RefreshMappings()
+        {
+            mappingPanel.Children.Clear();
+            if (data is null || layout.SelectedItem is not PlateTemplate template) return;
+            var fields = PlateRules.AllowedFields(template)
+                .Where(PlateRules.Tokens.Contains)
+                .Concat(template.CustomFields ?? [])
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            mappings.Clear();
+            foreach (var field in fields)
+            {
+                var row = new Grid { Margin = new Thickness(0, 2, 8, 2) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.Children.Add(new TextBlock { Text = field, VerticalAlignment = VerticalAlignment.Center });
+                var column = new ComboBox { ItemsSource = new[] { "(não usar)" }.Concat(data.Headers).ToList() };
+                var suggested = SpreadsheetMapper.SuggestColumn(data.Headers, field);
+                column.SelectedIndex = suggested is { } index ? index + 1 : 0;
+                var format = fieldFormatCombo();
+                format.Margin = new Thickness(0, 2, 0, 0);
+                var required = new CheckBox { Content = "Obrigatório", Margin = new Thickness(0, 2, 0, 0) };
+                var box = new StackPanel();
+                box.Children.Add(column); box.Children.Add(format); box.Children.Add(required);
+                Grid.SetColumn(box, 1); row.Children.Add(box);
+                mappingPanel.Children.Add(row);
+                mappings[field] = (column, format, required);
+                column.SelectionChanged += (_, _) => reload();
+                format.SelectionChanged += (_, _) => reload();
+                required.Checked += (_, _) => reload();
+                required.Unchecked += (_, _) => reload();
+            }
+            copies.ItemsSource = null;
+            var copyItems = new[] { "(não usar; padrão 1)" }.Concat(data.Headers).ToList();
+            copies.ItemsSource = copyItems;
+            copies.SelectedIndex = copyItems.FindIndex(x => SpreadsheetMapper.NormalizeHeader(x).Contains("copia"));
+            reload();
+        }
+
+        async Task LoadData(int sheetIndex, int headerIndex)
+        {
+            var reader = new SpreadsheetReader();
+            data = await Task.Run(() => Path.GetExtension(path).ToLowerInvariant() == ".csv"
+                ? reader.ReadCsv(path, CancellationToken.None, headerIndex)
+                : reader.Read(path, CancellationToken.None, sheetIndex, headerIndex));
+            headerRow.ItemsSource = Enumerable.Range(1, Math.Min(data.Lines.Count + headerIndex + 5, 100)).ToList();
+            headerRow.SelectedItem = headerIndex + 1;
+            sheets.ItemsSource = data.Sheets.Select(x => x.Name).ToList();
+            sheets.SelectedIndex = data.SelectedSheetIndex;
+            RefreshMappings();
+            foreach (var warning in data.Warnings)
+                status.Text = warning;
+        }
+
+        reload = () =>
+        {
+            if (data is null || layout.SelectedItem is not PlateTemplate template) return;
+            var mapList = new List<SpreadsheetMapping>();
+            foreach (var pair in mappings)
+            {
+                var selected = pair.Value.Column.SelectedIndex;
+                mapList.Add(new SpreadsheetMapping(pair.Key, selected > 0 ? selected - 1 : null,
+                    Enum.Parse<SpreadsheetFieldFormat>((string)pair.Value.Format.SelectedItem),
+                    pair.Value.Required.IsChecked == true));
+            }
+            var copyIndex = copies.SelectedIndex > 0 ? copies.SelectedIndex - 1 : (int?)null;
+            resolved = SpreadsheetMapper.Resolve(data.Lines, mapList, copyIndex);
+            var rows = resolved.Select(row => new
+            {
+                Linha = row.SourceRow,
+                Cópias = row.Copies,
+                Problemas = string.Join(" | ", row.Issues.Select(x => $"{x.Field}: {x.Message}")),
+                Valores = string.Join(" • ", row.Values.Select(x => $"{x.Key}={x.Value}"))
+            }).Take(20).ToList();
+            preview.ItemsSource = rows;
+            var overflow = new List<string>();
+            foreach (var row in resolved.Where(x => x.Issues.Count == 0))
+            {
+                var dataPlate = new PlateData(row.Values);
+                foreach (var element in template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
+                {
+                    var text = PlateRules.Resolve(element.Text, dataPlate);
+                    if (!PlateRules.TextFitsInElement(element, text))
+                    {
+                        overflow.Add($"Linha {row.SourceRow}: texto não cabe na fonte mínima.");
+                        break;
+                    }
+                }
+            }
+            var invalid = resolved.Count(x => x.Issues.Count > 0);
+            if (overflow.Count > 0) status.Text = string.Join(" ", overflow.Take(3));
+            create.IsEnabled = resolved.Count > 0 && invalid == 0 && overflow.Count == 0
+                && resolved.Sum(x => x.Copies) <= 2000;
+        };
+
+        sheets.SelectionChanged += async (_, _) =>
+        {
+            if (sheets.SelectedIndex >= 0)
+                await LoadData(sheets.SelectedIndex, headerRow.SelectedIndex);
+        };
+        headerRow.SelectionChanged += async (_, _) =>
+        {
+            if (headerRow.SelectedItem is int item)
+                await LoadData(sheets.SelectedIndex >= 0 ? sheets.SelectedIndex : 0, item - 1);
+        };
+        layout.SelectionChanged += (_, _) => RefreshMappings();
+        copies.SelectionChanged += (_, _) => reload();
+        foreach (var pair in mappings.Values)
+        {
+            pair.Column.SelectionChanged += (_, _) => reload();
+            pair.Format.SelectionChanged += (_, _) => reload();
+            pair.Required.Checked += (_, _) => reload();
+            pair.Required.Unchecked += (_, _) => reload();
+        }
+
+        create.Click += (_, _) =>
+        {
+            try
+            {
+                if (layout.SelectedItem is not PlateTemplate template)
+                    throw new InvalidOperationException("Selecione um layout.");
+                var batch = batchService.CreateSpreadsheet(resolved, template, SaleDate.SelectedDate is { } date
+                    ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today));
+                spreadsheetBatch = batch;
+                basket.Clear();
+                InvalidatePreview();
+                Status.Text = $"{batch.ResolvedItems!.Sum(x => x.Copies)} placas resolvidas da planilha.";
+                window.DialogResult = true;
+            }
+            catch (Exception ex) { App.Log(ex); MessageBox.Show(this, ex.Message, "Confira o lote", MessageBoxButton.OK, MessageBoxImage.Warning); }
+        };
+        cancel.Click += (_, _) => window.DialogResult = false;
+        window.Closed += (_, _) =>
+        {
+            data = null;
+            resolved = [];
+        };
+        window.Content = root;
+
+        await LoadData(0, -1);
+        window.ShowDialog();
+    }
     private void InvalidatePreview() { currentBatch = null; DocumentPreview.Document = null; }
     private void GenerateClick(object sender, RoutedEventArgs e) => Run(() =>
     {
-        var batch = BuildBatch(); var paper = Paper();
+        var batch = BuildCurrentBatch(); var paper = Paper();
         var document = renderer.Document(batch, paper.Width, paper.Height, paper.Margins, paper.Gap, CutMarks.IsChecked == true);
         currentBatch = batch; DocumentPreview.Document = document;
         store.SaveHistory(batch, "Prévia gerada", $"{batch.Items.Sum(x => x.Copies)} placas; {document.Pages.Count} páginas");
@@ -1433,7 +1661,7 @@ public partial class MainWindow : MetroWindow
     });
     private void PrintClick(object sender, RoutedEventArgs e) => Run(() =>
     {
-        var batch = BuildBatch(); var paper = Paper();
+        var batch = BuildCurrentBatch(); var paper = Paper();
         var dialog = new PrintDialog();
         dialog.PrintTicket.PageMediaSize = new PageMediaSize(PlateRenderer.Dip(paper.Width), PlateRenderer.Dip(paper.Height));
         dialog.PrintTicket.PageOrientation = PageOrientation.Portrait;
@@ -1615,10 +1843,12 @@ public partial class MainWindow : MetroWindow
     });
     private void ClearBatchClick(object sender, RoutedEventArgs e)
     {
-        if (basket.Count == 0) return;
+        if (basket.Count == 0 && spreadsheetBatch is null) return;
         if (basket.Count > 1 && MessageBox.Show(this, $"Remover todos os {basket.Count} itens do lote?", "Limpar lote",
             MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-        basket.Clear(); InvalidatePreview();
+        basket.Clear();
+        spreadsheetBatch = null;
+        InvalidatePreview();
     }
     private void BatchGridKeyDown(object sender, KeyEventArgs e)
     {
@@ -1643,7 +1873,18 @@ public partial class MainWindow : MetroWindow
     {
         if (HistoryGrid.SelectedItem is not HistoryEntry history) return;
         if (basket.Count > 0 && MessageBox.Show(this, "Substituir os itens do lote atual?", "Carregar histórico", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        basket.Clear(); foreach (var item in history.Batch.Items) basket.Add(new(item.Product, item.Copies));
+        basket.Clear();
+        spreadsheetBatch = null;
+        if (history.Batch.BatchType == "spreadsheet")
+        {
+            if (history.Batch.ResolvedItems is null)
+                throw new InvalidOperationException("Esta entrada antiga de planilha não possui placas resolvidas.");
+            spreadsheetBatch = history.Batch;
+        }
+        else
+        {
+            foreach (var item in history.Batch.Items) basket.Add(new(item.Product, item.Copies));
+        }
         var templates = store.Templates();
         var snapshot = JsonSerializer.Deserialize<PlateTemplate>(JsonSerializer.Serialize(history.Batch.Template))!;
         snapshot.Id = Guid.NewGuid().ToString("N"); snapshot.Name += " (histórico)";

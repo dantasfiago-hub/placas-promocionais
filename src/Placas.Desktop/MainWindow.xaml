@@ -421,6 +421,7 @@
                           <ComboBoxItem Content="Família" Tag="familia"/>
                           <ComboBoxItem Content="Descrição da família" Tag="descricao_familia"/>
                         </ComboBox>
+                        <Button Content="Adicionar campo personalizado…" Margin="0,4,0,0" Click="AddCustomFieldClick"/>
                         <TextBlock Text="Fonte e tamanho" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0"/>
                         <StackPanel Orientation="Horizontal">
                         <Button x:Name="FontButton" Click="InspectorFontClick" HorizontalContentAlignment="Stretch" ToolTip="Escolher o tipo de letra (lista com busca)">
@@ -548,6 +549,7 @@
             <Border Background="{DynamicResource AccentSoftBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="{StaticResource CardRadius}" Padding="2" Margin="0,0,0,4">
               <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <Button Padding="8,4" Content="Criação em massa…" Click="SpreadsheetBatchClick" ToolTip="Criar placas a partir de um arquivo Excel ou CSV"/>
                   <Button Padding="8,4" Content="Editar descrição" Click="EditBatchDescriptionClick" ToolTip="Altera a descrição do produto, da família ou do grupo selecionado"/>
                   <Button Style="{StaticResource DangerButton}" Padding="8,4" Content="Remover destacados" Click="RemoveBatchItemClick" ToolTip="Remove as linhas destacadas do lote. Atalho: Delete"/>
                   <Button Padding="8,4" Content="Limpar lote" Click="ClearBatchClick"/>

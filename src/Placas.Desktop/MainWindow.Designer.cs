@@ -685,6 +685,43 @@ public partial class MainWindow
     }
     private void AddFieldElementClick(object sender, RoutedEventArgs e) => OpenToolMenu(sender);
 
+    private void AddCustomFieldClick(object sender, RoutedEventArgs e) => Run(() =>
+    {
+        RequireEditingTemplate();
+        var dialog = new Window
+        {
+            Owner = System.Windows.Application.Current.MainWindow,
+            Title = "Campo personalizado",
+            Width = 390,
+            Height = 170,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            ResizeMode = ResizeMode.NoResize
+        };
+        var panel = new StackPanel { Margin = new Thickness(12) };
+        panel.Children.Add(new TextBlock { Text = "Nome do campo (letras, números e sublinhado)" });
+        var box = new TextBox { Margin = new Thickness(0, 6, 0, 8) };
+        panel.Children.Add(box);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var ok = new Button { Content = "Adicionar", IsDefault = true };
+        var cancel = new Button { Content = "Cancelar", IsCancel = true, Margin = new Thickness(6, 0, 0, 0) };
+        ok.Click += (_, _) =>
+        {
+            var name = new string(box.Text.Trim().ToLowerInvariant()
+                .Where(c => char.IsLetterOrDigit(c) || c == '_').ToArray());
+            if (name.Length == 0) return;
+            editing!.CustomFields ??= [];
+            if (!editing.CustomFields.Contains(name, StringComparer.OrdinalIgnoreCase))
+                editing.CustomFields.Add(name);
+            var start = TextContentBox.SelectionStart;
+            TextContentBox.Text = TextContentBox.Text.Remove(start, TextContentBox.SelectionLength)
+                .Insert(start, "{" + name + "}");
+            dialog.DialogResult = true;
+        };
+        cancel.Click += (_, _) => dialog.DialogResult = false;
+        buttons.Children.Add(ok); buttons.Children.Add(cancel); panel.Children.Add(buttons);
+        dialog.Content = panel; dialog.ShowDialog();
+    });
+
     private void AddTextElementClick(object sender, RoutedEventArgs e) => Run(() =>
     {
         RequireEditingTemplate();
