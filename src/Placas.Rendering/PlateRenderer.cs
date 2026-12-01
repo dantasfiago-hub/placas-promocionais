@@ -179,7 +179,11 @@ public sealed class PlateRenderer
     }
 
     public Border? Element(PlateElement element, PriceItem item, bool placeholders = false)
-        => Element(element, PlateData.Catalog(item), placeholders);
+    {
+        if (element.IsImage) return ImageElement(element, item, placeholders);
+        if (!string.IsNullOrEmpty(element.Shape)) return ShapeElement(element);
+        return Element(element, PlateData.Catalog(item), placeholders);
+    }
 
     public Border? Element(PlateElement element, PlateData data, bool placeholders = false)
     {
@@ -261,7 +265,17 @@ public sealed class PlateRenderer
     }
 
     public Canvas Plate(PlateTemplate template, PriceItem item, bool placeholders = false)
-        => Plate(template, PlateData.Catalog(item), placeholders);
+    {
+        PlateRules.ValidateTemplate(template);
+        var canvas = new Canvas { Width = Dip(template.WidthMm), Height = Dip(template.HeightMm), Background = Brush(template.Background), ClipToBounds = true };
+        foreach (var element in template.Elements.OrderByDescending(x => x.IsImage))
+        {
+            var box = Element(element, item, placeholders);
+            if (box is null) continue;
+            Canvas.SetLeft(box, Dip(element.X)); Canvas.SetTop(box, Dip(element.Y)); canvas.Children.Add(box);
+        }
+        return canvas;
+    }
 
     public Canvas Plate(PlateTemplate template, PlateData data, bool placeholders = false)
     {
@@ -269,9 +283,7 @@ public sealed class PlateRenderer
         var canvas = new Canvas { Width = Dip(template.WidthMm), Height = Dip(template.HeightMm), Background = Brush(template.Background), ClipToBounds = true };
         foreach (var element in template.Elements.OrderByDescending(x => x.IsImage))
         {
-            var box = element.IsImage
-                ? null
-                : Element(element, data, placeholders);
+            var box = Element(element, data, placeholders);
             if (box is null) continue;
             Canvas.SetLeft(box, Dip(element.X)); Canvas.SetTop(box, Dip(element.Y)); canvas.Children.Add(box);
         }
