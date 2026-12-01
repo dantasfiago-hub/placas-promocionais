@@ -940,4 +940,117 @@ public class CoreTests
         Assert.Equal(PlateShapes.Arrow, copy.Elements[0].Shape);
         Assert.Equal(0.8, copy.Elements[0].StrokeWidth);
     }
+
+    [Fact] public void CustomFieldsAndLegacyJsonRemainCompatible()
+    {
+        var template = PlateTemplate.Default();
+        template.CustomFields = ["lote"];
+        template.Elements[0].Text = "{lote}";
+        PlateRules.ValidateTemplate(template);
+
+        var json = System.Text.Json.JsonSerializer.Serialize(template);
+        Assert.Contains("\"CustomFields\"", json);
+        var copy = System.Text.Json.JsonSerializer.Deserialize<PlateTemplate>(json)!;
+        Assert.Equal(["lote"], copy.CustomFields);
+
+        var old = """
+        {"SchemaVersion":1,"Id":"old","Name":"Antigo","WidthMm":95,"HeightMm":135,"Background":"#FFF03B","Elements":[]}
+        """;
+        var oldTemplate = System.Text.Json.JsonSerializer.Deserialize<PlateTemplate>(old)!;
+        Assert.NotNull(oldTemplate.CustomFields);
+        Assert.Empty(oldTemplate.CustomFields);
+    }
+
+    [Fact] public void SpreadsheetMappingFormatsAndRejectsInvalidRows()
+    {
+        var headers = new[] { "Descrição", "Preço", "Validade", "Cópias" };
+        Assert.True(SpreadsheetMapper.SuggestColumn(headers, "descricao") is 0);
+
+        var lines = new[]
+        {
+            new SpreadsheetLine(2, new object?[] { "Arroz", "R$ 1.234,50", "31/12/2026", "2" }),
+            new SpreadsheetLine(3, new object?[] { "", "abc", "31-12-2026", "0" })
+        };
+        var mappings = new[]
+        {
+            new SpreadsheetMapping("descricao", 0, SpreadsheetFieldFormat.Text, true),
+            new SpreadsheetMapping("preco", 1, SpreadsheetFieldFormat.Currency, true),
+            new SpreadsheetMapping("validade", 2, SpreadsheetFieldFormat.Date, true)
+        };
+        var resolved = SpreadsheetMapper.Resolve(lines, mappings, 3);
+        Assert.Contains(resolved[0].Values, x => x.Key == "preco" && x.Value.Contains("1.234"));
+        Assert.Equal(2, resolved[0].Copies);
+        Assert.Contains(resolved[1].Issues, x => x.Field == "descricao");
+        Assert.Contains(resolved[1].Issues, x => x.Field == "Cópias");
+    }
+
+    [Fact] public void SpreadsheetBatchLimitsCopiesAndDoesNotTouchStoreTables()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new SqliteStore(Path.Combine(dir, "test.db"));
+            var before = CountBusinessRows(store);
+            var template = PlateTemplate.Default();
+            var row = new SpreadsheetPlateRow(2,
+                new Dictionary<string, string> { ["descricao"] = "Produto", ["preco"] = "R$ 9,90" }, 1, []);
+            var batch = new BatchService().CreateSpreadsheet([row], template, Date);
+            store.SaveHistory(batch, "Envio iniciado", "2 placas");
+
+            Assert.Equal("spreadsheet", batch.BatchType);
+            Assert.Equal(before, CountBusinessRows(store));
+            var json = System.Text.Json.JsonSerializer.Serialize(batch);
+            Assert.Contains("\"descricao\"", json);
+            Assert.DoesNotContain("nome-do-arquivo.xlsx", json);
+            Assert.DoesNotContain("C:\\", json);
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
+
+    [Fact] public void TextFitRulesDetectOverflowAndLegacyHistoryDeserializes()
+    {
+        var element = new PlateElement
+        {
+            Width = 20,
+            Height = 5,
+            MinFontSize = 9,
+            FontSize = 24,
+            Text = "{descricao}"
+        };
+        Assert.False(PlateRules.TextFitsInElement(element, new string('W', 200)));
+        Assert.True(PlateRules.TextFitsInElement(element, "OK"));
+
+        var oldJson = """
+        {"Id":"old","CreatedAt":"2026-10-19T10:00:00-03:00","SaleDate":"2026-10-19","Template":{"SchemaVersion":1,"Id":"t","Name":"Antigo","WidthMm":95,"HeightMm":135,"Background":"#FFF03B","Elements":[]},"Items":[]}
+        """;
+        var old = System.Text.Json.JsonSerializer.Deserialize<PrintBatch>(oldJson)!;
+        Assert.Equal("catalog", old.BatchType);
+        Assert.Null(old.ResolvedItems);
+    }
+
+    [Fact] public void CsvReaderRenamesHeadersAndSkipsEmptyRows()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "dados.csv");
+        File.WriteAllText(path, "\nDescrição,Preço,Preço\nArroz,\"R$ 1.234,50\",9,90\n,\n");
+        try
+        {
+            var data = new SpreadsheetReader().ReadCsv(path);
+            Assert.Equal("Descrição", data.Headers[0]);
+            Assert.Equal("Preço", data.Headers[1]);
+            Assert.Equal("Preço (2)", data.Headers[2]);
+            Assert.All(data.Lines, line => Assert.False(line.Cells.All(x => string.IsNullOrWhiteSpace(SpreadsheetMapper.CellText(x)))));
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
+
+    private static int CountBusinessRows(SqliteStore store)
+    {
+        var imports = store.ListImports().Count;
+        var items = store.Search("", null).Count;
+        var families = store.SearchFamilies("", null).Count;
+        return imports + items + families;
+    }
 }

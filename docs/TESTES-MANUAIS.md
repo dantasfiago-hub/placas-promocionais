@@ -42,4 +42,13 @@ Build automatizado não comprova comportamento do driver ou saída física. Exec
 38. No editor de layouts, alternar entre Propriedades e Camadas; confirmar que Ajustar funciona ao abrir layouts e que Excluir fica separado das ações de salvar/exportar.
 39. Abrir o aplicativo em Produtos e confirmar que a aba está ativa e que Cadastrar produto abre o cadastro. Redimensionar a janela entre 640 e 1280 px e conferir navegação, filtros, ações, editor, lote, prévia, histórico, importações e imagens; controles devem se reorganizar ou oferecer rolagem sem ficarem inacessíveis.
 
+40. Em Criação em massa por planilha, abrir um `.xlsx`, `.xls` ou CSV simples. Se houver várias abas, selecionar uma; escolher a linha de cabeçalho e conferir as primeiras linhas.
+41. Escolher um layout e confirmar as sugestões automático das colunas. Para todos os campos usados no texto, selecionar coluna, formato, obrigatoriedade e cópias quando houver.
+42. Incluir uma linha com campo obrigatório vazio, número/data inválido e mais de 500 cópias. Confirmar que ela fica destacada fora do lote e que Gerar lote fica bloqueado.
+43. Corrigir a planilha original e recarregar. Confirmar que apenas linhas válidas entram no lote e que o limite total é 2.000 placas.
+44. Inserir texto que não cabe na fonte mínima, em elemento simples e em elemento com TextStyles. Confirmar que a linha fica inválida na conferência e a geração/impressão fica bloqueada.
+45. Gerar prévia e imprimir; conferir que a impressão usa os valores já resolvidos e não recria produtos no catálogo.
+46. Gerar uma entrada no histórico por planilha, fechar o app, reabrir e carregar essa entrada. Confirmar reimpressão sem o arquivo original e ausência do nome/caminho da planilha e das colunas não mapeadas no JSON/histórico.
+47. Confirmar que os testes de não persistência não alteram as linhas das tabelas items, imports, import_items, product_details, families, group_descriptions, product_images e family_images.
+
 Registrar versão do Windows, modelo/driver da impressora, papel, resultado e eventuais ajustes necessários.

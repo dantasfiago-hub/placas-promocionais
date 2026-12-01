@@ -13,13 +13,19 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 7. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item.
 8. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
 
+### Criação em massa por planilha
+
+Em **Lote e impressão**, clique em **Criação em massa…**. Escolha um `.xlsx`, `.xls` ou CSV simples, selecione a aba quando houver mais de uma e confirme a linha de cabeçalho. O app mostra as primeiras linhas, sugere o vínculo das colunas aos campos do layout e permite formato, obrigatoriedade e coluna de cópias.
+
+Linhas com campo obrigatório vazio, número/data inválido, cópias fora de 1–500 ou texto que não cabe na fonte mínima são destacadas e excluídas da geração. Corrija a planilha e recarregue o arquivo; a tela não grava alterações no arquivo nem edita a planilha.
+
 Para PDF, selecione **Microsoft Print to PDF** no diálogo do Windows. A aplicação não necessita de Excel, VR Master instalado ou conexão com o banco do ERP.
 
 ## Layouts reutilizáveis
 
 Um layout é independente dos produtos. Selecione 30 produtos, escolha um layout e gere 30 placas sem editar cada uma. Cópias são configuradas por produto.
 
-O editor desta versão usa uma tabela de propriedades com prévia, não um canvas de arrastar e soltar. Cada elemento suporta texto fixo e campos. As formas vetoriais incluem retângulo, retângulo com pontas arredondadas, elipse, linha, triângulo, seta e estrela:
+O editor usa canvas com arrastar e soltar, alças, camadas e prévia. Cada elemento suporta texto fixo, campos e imagens da biblioteca ou por espaços dinâmicos. As formas vetoriais incluem retângulo, retângulo com pontas arredondadas, elipse, linha, triângulo, seta e estrela:
 
 | Campo | Conteúdo |
 |---|---|
@@ -48,6 +54,8 @@ O modelo inicial mede **95 × 135 mm**, permitindo quatro placas em A4 com marge
 - Reimportação do mesmo conteúdo é ignorada pelo hash SHA-256. Uma nova exportação atualiza condições de mesma identidade. Registros ausentes na nova exportação não são apagados automaticamente; não se deve interpretar ausência como cancelamento.
 - A validade é checada na data de venda informada, inclusive em reimpressões.
 - Histórico preserva os dados e o layout usados. Alterar um modelo não altera o histórico.
+- A criação em massa lê a planilha somente em memória. Linhas não mapeadas, nome/caminho do arquivo e linhas descartadas não são persistidos no SQLite ou em histórico/log.
+- Entradas de planilha no histórico guardam apenas o snapshot do layout e os valores já resolvidos dos campos mapeados. Elas podem ser reimpressas sem recriar produtos ou reler o arquivo.
 - “Enviado à fila” não comprova impressão física. Confirme o papel na impressora.
 - Texto que não cabe na fonte mínima bloqueia a geração para evitar corte silencioso.
 
@@ -77,7 +85,7 @@ tests/Placas.Tests/       Regras, persistência e importação
 
 As dependências apontam para Domain/Application. As telas usam serviços por interfaces; o domínio não conhece WPF, SQLite ou Excel. A interface utiliza bindings e modelos de linha observáveis, com coordenação de eventos no code-behind. Uma camada MVVM completa não é necessária para o núcleo desta versão e pode ser adicionada sem alterar as regras.
 
-SQLite é acessado por `Microsoft.Data.Sqlite` com SQL parametrizado e transações. Preços são persistidos no JSON tipado das entidades e desserializados como `decimal`, sem colunas REAL. O esquema inicial usa `user_version=1`; futuras mudanças de esquema devem incluir migrações explícitas.
+SQLite é acessado por `Microsoft.Data.Sqlite` com SQL parametrizado e transações. Preços são persistidos no JSON tipado das entidades e desserializados como `decimal`, sem colunas REAL. O banco usa `user_version=2`; futuras mudanças de esquema devem incluir migrações explícitas.
 
 ## Desenvolver
 
@@ -122,7 +130,7 @@ O script não substitui um repositório existente. Se preferir, crie um reposit�
 ## Limites desta versão
 
 - Interface funcional baseada nos conceitos apresentados; não é uma reprodução pixel a pixel dos mockups.
-- Editor por propriedades: sem arrastar e soltar, imagens/logotipos, código de barras ou editor de vetores nesta versão.
+- Sem código de barras ou integração de imagens por linha a partir da planilha nesta versão.
 - PDF pelo driver do Windows; não há exportador PDF independente.
 - Sem autenticação, nuvem, integração direta com ERP ou operação concorrente em vários computadores.
 - Código e pacote podem ser compilados em Linux com Windows targeting; abrir a interface e testar impressoras exige Windows.
