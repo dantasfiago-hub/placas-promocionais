@@ -191,6 +191,30 @@ public static class SpreadsheetMapper
     public static int? SuggestColumn(IReadOnlyList<string> headers, string field)
     {
         var key = NormalizeHeader(field);
+        string[] aliases = field.ToLowerInvariant() switch
+        {
+            "codigo" => ["codigo", "codproduto", "produto"],
+            "descricao" => ["descricao", "descricaoproduto", "produto"],
+            "preco" => ["precooferta", "valorfinal", "precovenda", "preco"],
+            "preco_normal" => ["preconormal", "valornormal", "precoregular"],
+            "inicio" => ["datainicio", "inicio", "vigenciainicio"],
+            "validade" => ["datatermino", "validade", "termino", "vigenciatermino"],
+            "familia" => ["familia", "codigofamilia"],
+            "descricao_familia" => ["descricaofamilia", "familia"],
+            "quantidade" => ["quantidade", "qtd", "copia", "copias"],
+            "condicao" => ["condicao", "quantidade"],
+            _ => [field]
+        };
+        foreach (var alias in aliases)
+        {
+            var normalizedAlias = NormalizeHeader(alias);
+            for (var i = 0; i < headers.Count; i++)
+            {
+                var candidate = NormalizeHeader(headers[i]);
+                if (candidate == normalizedAlias)
+                    return i;
+            }
+        }
         for (var i = 0; i < headers.Count; i++)
         {
             var candidate = NormalizeHeader(headers[i]);
@@ -258,7 +282,9 @@ public static class SpreadsheetMapper
 
     private static DateOnly ParseDate(string text)
     {
-        if (DateOnly.TryParseExact(text.Trim(), "dd/MM/yyyy", Pt, DateTimeStyles.None, out var date)) return date;
+        text = text.Trim();
+        var datePart = text.Length >= 10 ? text[..10].Trim() : text;
+        if (DateOnly.TryParseExact(datePart, "dd/MM/yyyy", Pt, DateTimeStyles.None, out var date)) return date;
         throw new FormatException();
     }
 

@@ -984,6 +984,30 @@ public class CoreTests
         Assert.Contains(resolved[1].Issues, x => x.Field == "Cópias");
     }
 
+    [Fact] public void SpreadsheetMapperRecognizesEncarteHeadersAndWeekdayDates()
+    {
+        var headers = new[] { "Código", "Descrição", "Preço Oferta", "Preço Normal", "Data Início", "Data Término", "Família", "Descrição Família" };
+        Assert.Equal(0, SpreadsheetMapper.SuggestColumn(headers, "codigo"));
+        Assert.Equal(1, SpreadsheetMapper.SuggestColumn(headers, "descricao"));
+        Assert.Equal(2, SpreadsheetMapper.SuggestColumn(headers, "preco"));
+        Assert.Equal(3, SpreadsheetMapper.SuggestColumn(headers, "preco_normal"));
+        Assert.Equal(4, SpreadsheetMapper.SuggestColumn(headers, "inicio"));
+        Assert.Equal(5, SpreadsheetMapper.SuggestColumn(headers, "validade"));
+
+        var mappings = new[]
+        {
+            new SpreadsheetMapping("descricao", 1, SpreadsheetFieldFormat.Text, true),
+            new SpreadsheetMapping("preco", 2, SpreadsheetFieldFormat.Currency, true),
+            new SpreadsheetMapping("inicio", 4, SpreadsheetFieldFormat.Date, true),
+            new SpreadsheetMapping("validade", 5, SpreadsheetFieldFormat.Date, true)
+        };
+        var lines = new[] { new SpreadsheetLine(2, new object?[] { "21505", "ABS NATURALMENTE", "8.99", "11.49", "24/11/2026 - TER", "07/12/2026 - SEG", "", "" }) };
+        var resolved = SpreadsheetMapper.Resolve(lines, mappings, null);
+        Assert.Empty(Assert.Single(resolved).Issues);
+        Assert.Equal("24/11/2026", resolved[0].Values["inicio"]);
+        Assert.Equal("07/12/2026", resolved[0].Values["validade"]);
+    }
+
     [Fact] public void SpreadsheetBatchLimitsCopiesAndDoesNotTouchStoreTables()
     {
         var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));

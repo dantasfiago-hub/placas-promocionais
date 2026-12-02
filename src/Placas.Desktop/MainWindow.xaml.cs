@@ -98,7 +98,7 @@ public sealed class BatchRow(PriceItem item, int copies)
     public int Copies { get; set; } = copies;
     public string Description => Item.Description;
 }
-public sealed record BatchDisplayRow(string Description, int Copies, int Index);
+public sealed record BatchDisplayRow(string Description, int Copies, int Index, PriceItem? Item = null);
 
 public partial class MainWindow : MetroWindow
 {
@@ -146,7 +146,7 @@ public partial class MainWindow : MetroWindow
         previewTimer.Tick += (_, _) => { previewTimer.Stop(); RebuildVisuals(); };
         InitDesigner();
         SaleDate.SelectedDate = DateTime.Today;
-        BatchGrid.ItemsSource = basket;
+        BatchGrid.ItemsSource = spreadsheetRows;
         basket.CollectionChanged += (_, _) => { UpdateBatchCount(); RefreshBatchGrid(); };
         UpdateBatchCount();
         RefreshBatchGrid();
@@ -182,11 +182,11 @@ public partial class MainWindow : MetroWindow
                 spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
                     resolved[i].Copies, i));
             }
-            BatchGrid.ItemsSource = spreadsheetRows;
         }
         else
         {
-            BatchGrid.ItemsSource = basket;
+            for (var i = 0; i < basket.Count; i++)
+                spreadsheetRows.Add(new BatchDisplayRow(basket[i].Item.Description, basket[i].Copies, i, basket[i].Item));
         }
         UpdateBatchCount();
     }
@@ -1768,20 +1768,23 @@ public partial class MainWindow : MetroWindow
             Status.Text = $"{indexes.Count} placa(s) removida(s) da planilha; restam {remaining.Sum(x => x.Copies)}.";
             return;
         }
-        var rows = BatchGrid.SelectedItems.OfType<BatchRow>().ToList();
+        var rows = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().ToList();
         if (rows.Count == 0) { Status.Text = "Destaque os itens do lote que deseja remover (Ctrl/Shift+clique para vários)."; return; }
-        foreach (var row in rows) basket.Remove(row);
+        var manualIndexes = rows.Select(x => x.Index).ToHashSet();
+        foreach (var row in basket.Where((_, index) => manualIndexes.Contains(index)).ToList()) basket.Remove(row);
         InvalidatePreview();
         Status.Text = $"{rows.Count} item(ns) removido(s) do lote; restam {basket.Count}.";
     }
     private void EditBatchDescriptionClick(object sender, RoutedEventArgs e) => Run(() =>
     {
-        var rows = BatchGrid.SelectedItems.OfType<BatchRow>().ToList();
+        if (spreadsheetBatch is not null)
+            throw new InvalidOperationException("As descrições das placas da planilha vêm das próprias células da planilha.");
+        var rows = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Where(x => x.Item is not null).ToList();
         if (rows.Count != 1)
             throw new InvalidOperationException("Selecione somente um item do lote para editar a descrição.");
 
         var row = rows[0];
-        var original = row.Item;
+        var original = row.Item!;
         var window = new Window
         {
             Owner = this, Title = "Editar descrições",
@@ -1876,7 +1879,7 @@ public partial class MainWindow : MetroWindow
                     batchRow.Item = item;
             }
 
-            BatchGrid.Items.Refresh();
+            RefreshBatchGrid();
             InvalidatePreview();
             RefreshProducts();
             Status.Text = "Descrições atualizadas no lote e no cadastro, quando aplicável.";
@@ -1907,7 +1910,7 @@ public partial class MainWindow : MetroWindow
     {
         if (e.OriginalSource is not DependencyObject source
             || ItemsControl.ContainerFromElement(BatchGrid, source) is not DataGridRow rowContainer
-            || BatchGrid.ItemContainerGenerator.ItemFromContainer(rowContainer) is not BatchRow row)
+            || BatchGrid.ItemContainerGenerator.ItemFromContainer(rowContainer) is not BatchDisplayRow row)
             return;
 
         BatchGrid.SelectedItems.Clear();
