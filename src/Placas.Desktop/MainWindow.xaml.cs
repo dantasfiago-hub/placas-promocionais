@@ -1511,7 +1511,6 @@ public partial class MainWindow : MetroWindow
         controls.Children.Add(layout);
         controls.Children.Add(new TextBlock { Text = "Cópias (coluna):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
         var copies = new ComboBox { Width = 180 };
-        copies.Items.Add("(não usar; padrão 1)");
         controls.Children.Add(copies);
         DockPanel.SetDock(controls, Dock.Top);
         root.Children.Add(controls);
@@ -1563,6 +1562,14 @@ public partial class MainWindow : MetroWindow
                 var suggested = SpreadsheetMapper.SuggestColumn(data.Headers, field);
                 column.SelectedIndex = suggested is { } index ? index + 1 : 0;
                 var format = fieldFormatCombo();
+                var normalizedField = SpreadsheetMapper.NormalizeHeader(field);
+                format.SelectedItem = normalizedField switch
+                {
+                    "preco" or "preconormal" or "precooferta" => "Currency",
+                    "inicio" or "datainicio" or "validade" or "datatermino" => "Date",
+                    "quantidade" or "qtd" or "copia" or "copias" => "Number",
+                    _ => "Text"
+                };
                 format.Margin = new Thickness(0, 2, 0, 0);
                 var required = new CheckBox { Content = "Obrigatório", Margin = new Thickness(0, 2, 0, 0) };
                 var box = new StackPanel();
