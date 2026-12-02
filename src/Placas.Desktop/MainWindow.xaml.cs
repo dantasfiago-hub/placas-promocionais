@@ -96,7 +96,9 @@ public sealed class BatchRow(PriceItem item, int copies)
 {
     public PriceItem Item { get; set; } = item;
     public int Copies { get; set; } = copies;
+    public string Description => Item.Description;
 }
+public sealed record BatchDisplayRow(string Description, int Copies, int Index);
 
 public partial class MainWindow : MetroWindow
 {
@@ -107,6 +109,7 @@ public partial class MainWindow : MetroWindow
     private readonly BatchService batchService = new();
     private readonly PlateRenderer renderer = new();
     private readonly ObservableCollection<BatchRow> basket = [];
+    private readonly ObservableCollection<BatchDisplayRow> spreadsheetRows = [];
     private readonly ObservableCollection<ProductRow> products = [];
     private List<ProductRow> allProducts = [];
     private bool loadingFilters;
@@ -144,8 +147,9 @@ public partial class MainWindow : MetroWindow
         InitDesigner();
         SaleDate.SelectedDate = DateTime.Today;
         BatchGrid.ItemsSource = basket;
-        basket.CollectionChanged += (_, _) => UpdateBatchCount();
+        basket.CollectionChanged += (_, _) => { UpdateBatchCount(); RefreshBatchGrid(); };
         UpdateBatchCount();
+        RefreshBatchGrid();
         DocumentPreview.CommandBindings.Add(new CommandBinding(ApplicationCommands.Print, (_, e) => { PrintClick(this, e); e.Handled = true; }));
         renderer.ImageLoader = store.GetImage;
         RefreshTemplates(); RefreshProducts(); RefreshHistory(); RefreshImports(); RefreshImages();
@@ -156,10 +160,35 @@ public partial class MainWindow : MetroWindow
 
     private void UpdateBatchCount()
     {
+        var count = spreadsheetBatch?.ResolvedItems?.Sum(x => x.Copies) ?? basket.Sum(x => x.Copies);
         BatchCountText.Text = ActualWidth < 940
-            ? basket.Count.ToString(CultureInfo.InvariantCulture)
-            : $"{basket.Count} {(basket.Count == 1 ? "produto" : "produtos")} no lote";
-        BatchCountButton.ToolTip = $"{basket.Count} {(basket.Count == 1 ? "produto" : "produtos")} no lote — abrir Lote e impressão";
+            ? count.ToString(CultureInfo.InvariantCulture)
+            : $"{count} {(count == 1 ? "placa" : "placas")} no lote";
+        BatchCountButton.ToolTip = $"{count} {(count == 1 ? "placa" : "placas")} no lote — abrir Lote e impressão";
+    }
+    private void RefreshBatchGrid()
+    {
+        spreadsheetRows.Clear();
+        if (spreadsheetBatch?.ResolvedItems is { } resolved)
+        {
+            for (var i = 0; i < resolved.Count; i++)
+            {
+                var values = resolved[i].Values;
+                var description = values.TryGetValue("descricao", out var desc) && !string.IsNullOrWhiteSpace(desc)
+                    ? desc
+                    : values.TryGetValue("description", out desc) && !string.IsNullOrWhiteSpace(desc)
+                        ? desc
+                        : values.FirstOrDefault(x => x.Value.Length > 0).Value;
+                spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
+                    resolved[i].Copies, i));
+            }
+            BatchGrid.ItemsSource = spreadsheetRows;
+        }
+        else
+        {
+            BatchGrid.ItemsSource = basket;
+        }
+        UpdateBatchCount();
     }
 
     private void BatchCountClick(object sender, RoutedEventArgs e) => Tabs.SelectedIndex = 2;
@@ -759,9 +788,10 @@ public partial class MainWindow : MetroWindow
     private void UpdateProductStatus()
     {
         var hidden = allProducts.Count - products.Count;
+        var batchCount = spreadsheetBatch?.ResolvedItems?.Sum(x => x.Copies) ?? basket.Sum(x => x.Copies);
         Status.Text = $"{products.Count} condições exibidas{(hidden > 0 ? $" ({hidden} ocultas pelos filtros)" : "")} • "
             + (hasMoreProducts ? "role para carregar mais" : "fim dos resultados")
-            + $" • {basket.Count} produtos no lote.";
+            + $" • {batchCount} placas no lote.";
     }
     private void SearchClick(object sender, RoutedEventArgs e) => Run(RefreshProducts);
     private void SearchKeyDown(object sender, KeyEventArgs e) { if (e.Key == Key.Enter) Run(RefreshProducts); }
@@ -829,6 +859,11 @@ public partial class MainWindow : MetroWindow
     }
     private void UpsertBatch(PriceItem item, int copies)
     {
+        if (spreadsheetBatch is not null)
+        {
+            spreadsheetBatch = null;
+            RefreshBatchGrid();
+        }
         var existing = basket.FirstOrDefault(x => x.Item.Id == item.Id);
         if (existing is null) basket.Add(new(item, copies));
         else { existing.Item = item; existing.Copies = copies; }
@@ -1633,6 +1668,7 @@ public partial class MainWindow : MetroWindow
                     ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today));
                 spreadsheetBatch = batch;
                 basket.Clear();
+                RefreshBatchGrid();
                 InvalidatePreview();
                 Status.Text = $"{batch.ResolvedItems!.Sum(x => x.Copies)} placas resolvidas da planilha.";
                 window.DialogResult = true;
@@ -1721,6 +1757,17 @@ public partial class MainWindow : MetroWindow
     }
     private void RemoveBatchItemClick(object sender, RoutedEventArgs e)
     {
+        if (spreadsheetBatch?.ResolvedItems is { } resolved)
+        {
+            var indexes = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Select(x => x.Index).ToHashSet();
+            if (indexes.Count == 0) { Status.Text = "Destaque as placas da planilha que deseja remover (Ctrl/Shift+clique para várias)."; return; }
+            var remaining = resolved.Where((_, index) => !indexes.Contains(index)).ToList();
+            spreadsheetBatch = spreadsheetBatch with { ResolvedItems = remaining };
+            RefreshBatchGrid();
+            InvalidatePreview();
+            Status.Text = $"{indexes.Count} placa(s) removida(s) da planilha; restam {remaining.Sum(x => x.Copies)}.";
+            return;
+        }
         var rows = BatchGrid.SelectedItems.OfType<BatchRow>().ToList();
         if (rows.Count == 0) { Status.Text = "Destaque os itens do lote que deseja remover (Ctrl/Shift+clique para vários)."; return; }
         foreach (var row in rows) basket.Remove(row);
@@ -1848,6 +1895,7 @@ public partial class MainWindow : MetroWindow
             MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         basket.Clear();
         spreadsheetBatch = null;
+        RefreshBatchGrid();
         InvalidatePreview();
     }
     private void BatchGridKeyDown(object sender, KeyEventArgs e)
@@ -1885,6 +1933,7 @@ public partial class MainWindow : MetroWindow
         {
             foreach (var item in history.Batch.Items) basket.Add(new(item.Product, item.Copies));
         }
+        RefreshBatchGrid();
         var templates = store.Templates();
         var snapshot = JsonSerializer.Deserialize<PlateTemplate>(JsonSerializer.Serialize(history.Batch.Template))!;
         snapshot.Id = Guid.NewGuid().ToString("N"); snapshot.Name += " (histórico)";
