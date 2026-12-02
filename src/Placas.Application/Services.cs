@@ -240,7 +240,13 @@ public static class SpreadsheetMapper
 
     public static int? SuggestColumn(IReadOnlyList<string> headers, string field)
     {
-        var aliases = Synonyms.TryGetValue(field, out var known) ? known : [field];
+        var sourceField = NormalizeHeader(field) switch
+        {
+            "iniciocurto" => "inicio",
+            "validadecurta" => "validade",
+            _ => field
+        };
+        var aliases = Synonyms.TryGetValue(sourceField, out var known) ? known : [sourceField];
         foreach (var alias in aliases)
         {
             var normalizedAlias = NormalizeHeader(alias);
@@ -309,7 +315,7 @@ public static class SpreadsheetMapper
     private static string Nature(string field) => NormalizeHeader(field) switch
     {
         "preco" or "preconormal" => "money",
-        "inicio" or "validade" => "date",
+        "inicio" or "validade" or "iniciocurto" or "validadecurta" => "date",
         "descricao" or "subdescricao" or "descricaofamilia" => "text",
         "codigo" => "code",
         _ => NormalizeHeader(field)
@@ -325,7 +331,7 @@ public static class SpreadsheetMapper
         var dates = values.Count(IsDateValue) / (double)values.Count;
         var text = values.Count(x => x is string s && s.Trim().Length >= 12) / (double)values.Count;
         if (normalized is "preco" or "preconormal") return money;
-        if (normalized is "validade" or "inicio") return dates;
+        if (normalized is "validade" or "inicio" or "validadecurta" or "iniciocurto") return dates;
         if (normalized is "descricao" or "subdescricao" or "descricaofamilia") return text;
         return 0;
     }
@@ -463,7 +469,7 @@ public static class SpreadsheetMapper
                         SpreadsheetFieldFormat.Text => text,
                         SpreadsheetFieldFormat.Number => ParseDecimal(text).ToString("0.########", Pt),
                         SpreadsheetFieldFormat.Currency => ParseDecimal(text).ToString("C2", Pt),
-                        SpreadsheetFieldFormat.Date => ParseDate(raw).ToString("dd/MM/yyyy", Pt),
+                        SpreadsheetFieldFormat.Date => ParseDate(raw).ToString(IsShortDateField(mapping.Field) ? "dd/MM" : "dd/MM/yyyy", Pt),
                         _ => text
                     };
                 }
@@ -491,7 +497,7 @@ public static class SpreadsheetMapper
         if (populated.Count == 0) return SpreadsheetFieldFormat.Text;
         var kind = NormalizeHeader(field);
         if (kind is "codigo" or "sku" or "ean") return SpreadsheetFieldFormat.Text;
-        if (kind is "validade" or "inicio" or "datatermino" or "datainicio")
+        if (kind is "validade" or "inicio" or "validadecurta" or "iniciocurto" or "datatermino" or "datainicio")
             return populated.All(IsDateValue) ? SpreadsheetFieldFormat.Date : SpreadsheetFieldFormat.Text;
         if (kind is "preco" or "preconormal")
             return populated.All(IsMoneyValue) ? SpreadsheetFieldFormat.Currency : SpreadsheetFieldFormat.Text;
@@ -516,7 +522,7 @@ public static class SpreadsheetMapper
             {
                 SpreadsheetFieldFormat.Currency => ParseDecimal(CellText(value)).ToString("C2", Pt),
                 SpreadsheetFieldFormat.Number => ParseDecimal(CellText(value)).ToString("0.########", Pt),
-                SpreadsheetFieldFormat.Date => ParseDate(value).ToString("dd/MM/yyyy", Pt),
+                SpreadsheetFieldFormat.Date => ParseDate(value).ToString(IsShortDateField(field) ? "dd/MM" : "dd/MM/yyyy", Pt),
                 _ => CellText(value)
             };
         }
@@ -536,6 +542,9 @@ public static class SpreadsheetMapper
             return digits.Length == 3 && decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out _);
         });
     }
+
+    private static bool IsShortDateField(string field) =>
+        NormalizeHeader(field) is "iniciocurto" or "validadecurta";
 
     private static decimal ParseDecimal(string text)
     {

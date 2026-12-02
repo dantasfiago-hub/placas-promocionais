@@ -1603,18 +1603,28 @@ public partial class MainWindow : MetroWindow
         var previewTitle = new TextBlock { Text = "Prévia da placa", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(previewTitle, Dock.Top);
         previewPanel.Children.Add(previewTitle);
+        var previewViewport = new Grid
+        {
+            ClipToBounds = true,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var previewViewbox = new Viewbox { Stretch = Stretch.UniformToFill, Child = new Grid() };
+        previewViewport.Children.Add(previewViewbox);
         var previewHost = new Border
         {
             BorderThickness = new Thickness(1),
             BorderBrush = (Brush)FindResource("BorderBrush"),
             Background = (Brush)FindResource("SurfaceBrush"),
             Padding = new Thickness(12),
-            Child = new Viewbox { Stretch = Stretch.Uniform, Child = new Grid() }
+            ClipToBounds = true,
+            Child = previewViewport
         };
-        var previewViewbox = (Viewbox)previewHost.Child;
         var previewCanvasHost = (Grid)previewViewbox.Child;
-        var previewScroll = new ScrollViewer { Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var previewScroll = new ScrollViewer { Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
         previewPanel.Children.Add(previewScroll);
+        Action updatePreviewViewport = () => { };
+        previewScroll.SizeChanged += (_, _) => updatePreviewViewport();
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
         var previousLine = new Button { Content = "◀", ToolTip = "Linha anterior" };
         var nextLine = new Button { Content = "▶", ToolTip = "Próxima linha" };
@@ -1704,7 +1714,13 @@ public partial class MainWindow : MetroWindow
                 var state = new TextBlock { Text = "⚠ Sem coluna", ToolTip = "Sem coluna vinculada", Width = 105, VerticalAlignment = VerticalAlignment.Top, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
                 DockPanel.SetDock(state, Dock.Left);
                 rowPanel.Children.Add(state);
-                var column = new ComboBox { ItemsSource = columnChoices, MinWidth = 140, Margin = new Thickness(4, 0, 4, 0) };
+                var column = new ComboBox
+                {
+                    ItemsSource = columnChoices,
+                    MinWidth = 140,
+                    Margin = new Thickness(4, 0, 4, 0),
+                    ToolTip = $"Selecione manualmente a coluna da planilha para {FriendlySpreadsheetField(field)}."
+                };
                 var hasSuggestion = inferred.TryGetValue(field, out var suggestion);
                 var hasRetainedMapping = retainedMappings.TryGetValue(field, out var retainedHeader);
                 var retainedIndex = hasRetainedMapping && retainedHeader is not null
@@ -1713,8 +1729,17 @@ public partial class MainWindow : MetroWindow
                 if (hasRetainedMapping) column.SelectedIndex = retainedIndex >= 0 ? retainedIndex + 1 : 0;
                 else if (hasSuggestion) column.SelectedIndex = suggestion!.ColumnIndex + 1;
                 else column.SelectedIndex = 0;
-                DockPanel.SetDock(column, Dock.Top);
-                rowPanel.Children.Add(column);
+                var columnPicker = new StackPanel();
+                columnPicker.Children.Add(new TextBlock
+                {
+                    Text = "Coluna da planilha",
+                    FontSize = 11,
+                    Foreground = (Brush)FindResource("TextSecondaryBrush"),
+                    Margin = new Thickness(4, 0, 4, 1)
+                });
+                columnPicker.Children.Add(column);
+                DockPanel.SetDock(columnPicker, Dock.Top);
+                rowPanel.Children.Add(columnPicker);
                 var format = new ComboBox { ItemsSource = new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" }, SelectedIndex = 0, Visibility = Visibility.Collapsed };
                 var formatButton = new Button { Content = "formato…", Padding = new Thickness(4, 1, 4, 1), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 2, 4, 2), ToolTip = "Alterar formato detectado" };
                 formatButton.ContextMenu = new ContextMenu();
@@ -1771,6 +1796,21 @@ public partial class MainWindow : MetroWindow
             controls.Example.Text = string.IsNullOrWhiteSpace(exampleText) ? "Exemplo: —" : $"Exemplo: {exampleText}";
         }
 
+        updatePreviewViewport = () =>
+        {
+            if (selectedTemplate is null || previewScroll.ActualWidth <= 0 || previewScroll.ActualHeight <= 0) return;
+            var availableWidth = Math.Max(0, previewScroll.ActualWidth - 28);
+            var availableHeight = Math.Max(0, previewScroll.ActualHeight - 28);
+            var plateWidth = PlateRenderer.Dip(selectedTemplate.WidthMm);
+            var plateHeight = PlateRenderer.Dip(selectedTemplate.HeightMm);
+            var fitScale = Math.Min(availableWidth / plateWidth, availableHeight / plateHeight) * .8;
+            if (fitScale <= 0) return;
+            previewHost.Width = previewScroll.ActualWidth;
+            previewHost.Height = previewScroll.ActualHeight;
+            previewViewport.Width = plateWidth * fitScale;
+            previewViewport.Height = plateHeight * fitScale / 2;
+        };
+
         renderCurrentLine = () =>
         {
             previewCanvasHost.Children.Clear();
@@ -1779,6 +1819,7 @@ public partial class MainWindow : MetroWindow
                 lineLabel.Text = "Linha 0 de 0";
                 return;
             }
+            updatePreviewViewport();
             lineIndex = Math.Clamp(lineIndex, 0, inputLines.Count - 1);
             var line = inputLines[lineIndex];
             lineLabel.Text = $"Linha {lineIndex + 1} de {inputLines.Count} (planilha: {line.SourceRow})";

@@ -1080,7 +1080,19 @@ public class CoreTests
             Assert.Equal(SpreadsheetFieldFormat.Text, SpreadsheetMapper.DetectFormat("codigo", ["00123", 123d]));
             Assert.Equal("R$ 1.234,50", SpreadsheetMapper.FormatExample("preco", "1.234,50", SpreadsheetFieldFormat.Auto));
             Assert.Equal("07/12/2026", SpreadsheetMapper.FormatExample("validade", new DateTime(2026, 12, 7), SpreadsheetFieldFormat.Auto));
+            Assert.Equal("07/12", SpreadsheetMapper.FormatExample("validade_curta", new DateTime(2026, 12, 7), SpreadsheetFieldFormat.Auto));
             Assert.True(SpreadsheetMapper.HasAmbiguousFormat("preco", ["1.234"]));
+
+            var shortDateSuggestions = SpreadsheetMapper.SuggestMappings(["Data de início"], [],
+                ["inicio", "inicio_curto"]);
+            Assert.Equal(shortDateSuggestions["inicio"].ColumnIndex, shortDateSuggestions["inicio_curto"].ColumnIndex);
+            var dates = SpreadsheetMapper.Resolve([new SpreadsheetLine(2, new object?[] { new DateTime(2026, 12, 7) })],
+                [
+                    new SpreadsheetMapping("inicio", 0, SpreadsheetFieldFormat.Auto, false),
+                    new SpreadsheetMapping("inicio_curto", 0, SpreadsheetFieldFormat.Auto, false)
+                ], null);
+            Assert.Equal("07/12/2026", dates[0].Values["inicio"]);
+            Assert.Equal("07/12", dates[0].Values["inicio_curto"]);
 
             var result = SpreadsheetMapper.Resolve([new SpreadsheetLine(2, new object?[] { 123d })],
                 [new SpreadsheetMapping("codigo", 0, SpreadsheetFieldFormat.Auto, false)], null);
