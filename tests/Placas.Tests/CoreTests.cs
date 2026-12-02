@@ -1032,6 +1032,146 @@ public class CoreTests
         finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
     }
 
+        [Fact] public void SpreadsheetAutoMappingUsesNormalizedSynonymsWithoutConfusingFields()
+        {
+            var headers = new[] { "PREÇO OFERTA", "Nome", "DATA DE TÉRMINO", "SKU" };
+            var suggested = SpreadsheetMapper.SuggestMappings(headers, [], ["preco", "descricao", "validade", "codigo"]);
+            Assert.Equal(0, suggested["preco"].ColumnIndex);
+            Assert.Equal(1, suggested["descricao"].ColumnIndex);
+            Assert.Equal(2, suggested["validade"].ColumnIndex);
+            Assert.Equal(3, suggested["codigo"].ColumnIndex);
+
+            var remembered = SpreadsheetMapper.SuggestMappings(["Minha coluna", "Nome"], [],
+                ["preco", "descricao"], [new LayoutColumnPair("minhacoluna", "preco")]);
+            Assert.Equal(0, remembered["preco"].ColumnIndex);
+            Assert.Equal("Mapeamento lembrado", remembered["preco"].Reason);
+            var reapplied = SpreadsheetMapper.SuggestMappings([" MINHA-COLUNA ", "Produto"], [],
+                ["preco", "descricao"], [new LayoutColumnPair("minhacoluna", "preco")]);
+            Assert.Equal(0, reapplied["preco"].ColumnIndex);
+            Assert.Equal(1, reapplied["descricao"].ColumnIndex);
+        }
+
+        [Fact] public void SpreadsheetAutoMappingUsesHighConfidenceContentAndSkipsAmbiguousColumns()
+        {
+            var lines = new[]
+            {
+                new SpreadsheetLine(2, new object?[] { "R$ 9,90", "24/11/2026", "Produto com descrição longa A" }),
+                new SpreadsheetLine(3, new object?[] { "R$ 10,90", "25/11/2026", "Produto com descrição longa B" }),
+                new SpreadsheetLine(4, new object?[] { "R$ 11,90", "26/11/2026", "Produto com descrição longa C" })
+            };
+            var suggestions = SpreadsheetMapper.SuggestMappings(["Coluna A", "Coluna B", "Coluna C"], lines,
+                ["preco", "validade", "descricao"]);
+            Assert.Equal(0, suggestions["preco"].ColumnIndex);
+            Assert.Equal(1, suggestions["validade"].ColumnIndex);
+            Assert.Equal(2, suggestions["descricao"].ColumnIndex);
+
+            var ambiguous = SpreadsheetMapper.SuggestMappings(["A", "B"], [
+                new SpreadsheetLine(2, new object?[] { 1, 2 }),
+                new SpreadsheetLine(3, new object?[] { 3, 4 }),
+                new SpreadsheetLine(4, new object?[] { 5, 6 })
+            ], ["preco", "descricao"]);
+            Assert.Empty(ambiguous);
+        }
+
+        [Fact] public void SpreadsheetDetectsCurrencyDatesAndDoesNotInventCodeZeros()
+        {
+            Assert.Equal(SpreadsheetFieldFormat.Currency, SpreadsheetMapper.DetectFormat("preco", ["1.234,50", "R$ 9,90", 8.99d]));
+            Assert.Equal(SpreadsheetFieldFormat.Date, SpreadsheetMapper.DetectFormat("validade", [new DateTime(2026, 12, 7), 46362d, "24/11/2026"]));
+            Assert.Equal(SpreadsheetFieldFormat.Text, SpreadsheetMapper.DetectFormat("codigo", ["00123", 123d]));
+            Assert.Equal("R$ 1.234,50", SpreadsheetMapper.FormatExample("preco", "1.234,50", SpreadsheetFieldFormat.Auto));
+            Assert.Equal("07/12/2026", SpreadsheetMapper.FormatExample("validade", new DateTime(2026, 12, 7), SpreadsheetFieldFormat.Auto));
+            Assert.True(SpreadsheetMapper.HasAmbiguousFormat("preco", ["1.234"]));
+
+            var result = SpreadsheetMapper.Resolve([new SpreadsheetLine(2, new object?[] { 123d })],
+                [new SpreadsheetMapping("codigo", 0, SpreadsheetFieldFormat.Auto, false)], null);
+            Assert.Contains(Assert.Single(result).Issues, issue => issue.IsWarning && issue.Message.Contains("zeros à esquerda"));
+        }
+
+        [Fact] public void SpreadsheetResolveAppliesEmptyAndCopyPoliciesAndBatchLimits()
+        {
+            var lines = new[]
+            {
+                new SpreadsheetLine(2, new object?[] { "Arroz", "R$ 9,90", 1 }),
+                new SpreadsheetLine(3, new object?[] { "", "R$ 8,90", 1 })
+            };
+            var mappings = new[]
+            {
+                new SpreadsheetMapping("descricao", 0, SpreadsheetFieldFormat.Auto, true),
+                new SpreadsheetMapping("preco", 1, SpreadsheetFieldFormat.Auto, true)
+            };
+            var ignored = SpreadsheetMapper.ResolveLines(lines, mappings,
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.OneForAll, 1, null, EmptyFieldPolicy.IgnoreLine));
+            Assert.Equal(1, ignored.ReadyPlates);
+            Assert.Equal(1, ignored.IgnoredRows);
+            Assert.False(ignored.Rows[1].Selected);
+
+            var blanks = SpreadsheetMapper.ResolveLines(lines, mappings,
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.Fixed, 3, null, EmptyFieldPolicy.PrintBlank));
+            Assert.Equal(6, blanks.ReadyPlates);
+            Assert.All(blanks.Rows, row => Assert.True(row.Selected));
+
+            var optionalEmpty = SpreadsheetMapper.ResolveLines([lines[1]],
+                [new SpreadsheetMapping("descricao", 0, SpreadsheetFieldFormat.Text, false)],
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.OneForAll, 1, null, EmptyFieldPolicy.IgnoreLine));
+            Assert.False(Assert.Single(optionalEmpty.Rows).Selected);
+            var optionalBlank = SpreadsheetMapper.ResolveLines([lines[1]],
+                [new SpreadsheetMapping("descricao", 0, SpreadsheetFieldFormat.Text, false)],
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.OneForAll, 1, null, EmptyFieldPolicy.PrintBlank));
+            Assert.True(Assert.Single(optionalBlank.Rows).Selected);
+
+            var tooMany = SpreadsheetMapper.ResolveLines(Enumerable.Range(0, 5)
+                    .Select(index => new SpreadsheetLine(index + 2, new object?[] { "Produto", "9,90" })).ToList(),
+                mappings,
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.Fixed, 500, null, EmptyFieldPolicy.PrintBlank));
+            Assert.Equal(0, tooMany.ReadyPlates);
+            Assert.Equal(5, tooMany.IgnoredRows);
+
+            var invalidCopies = SpreadsheetMapper.ResolveLines(lines, mappings,
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.Fixed, 501, null, EmptyFieldPolicy.PrintBlank));
+            Assert.All(invalidCopies.Rows, row => Assert.False(row.Selected));
+
+            var overflow = SpreadsheetMapper.ResolveLines([lines[0]], mappings,
+                new SpreadsheetResolveOptions(SpreadsheetCopiesMode.OneForAll, 1, null, EmptyFieldPolicy.IgnoreLine),
+                row => [new SpreadsheetIssue(row.SourceRow, "descricao", "Texto não cabe no campo Nome do produto.")]);
+            Assert.Equal(0, overflow.ReadyPlates);
+            Assert.Equal(1, overflow.IgnoredRows);
+            Assert.Equal(1, overflow.CutTexts);
+            Assert.False(Assert.Single(overflow.Rows).Selected);
+        }
+
+        [Fact] public void RememberedSpreadsheetMapStoresOnlyColumnNamesAndIsDeletedWithLayout()
+        {
+            var directory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(directory);
+            try
+            {
+                var databasePath = Path.Combine(directory, "test.db");
+                var store = new SqliteStore(databasePath);
+                var template = PlateTemplate.Default();
+                store.SaveTemplate(template);
+                store.SaveColumnMap(new LayoutColumnMap(template.Id,
+                    [new LayoutColumnPair("Preço Oferta", "preco")], "Fixed", 2, "cópias", "IgnoreLine"));
+
+                var remembered = Assert.IsType<LayoutColumnMap>(store.ColumnMap(template.Id));
+                Assert.Equal("precooferta", Assert.Single(remembered.Columns).Column);
+                Assert.Equal("preco", remembered.Columns[0].Field);
+
+                using var db = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={databasePath}");
+                db.Open();
+                using var read = db.CreateCommand();
+                read.CommandText = "SELECT json FROM layout_column_maps WHERE layout_id=$id";
+                read.Parameters.AddWithValue("$id", template.Id);
+                var json = (string)read.ExecuteScalar()!;
+                Assert.Contains("precooferta", json);
+                Assert.DoesNotContain("ValorUnicoDaPlanilha", json);
+                Assert.DoesNotContain("caminho-do-arquivo", json);
+
+                store.DeleteTemplate(template.Id);
+                Assert.Null(store.ColumnMap(template.Id));
+            }
+            finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(directory, true); }
+        }
+
     [Fact] public void TextFitRulesDetectOverflowAndLegacyHistoryDeserializes()
     {
         var element = new PlateElement

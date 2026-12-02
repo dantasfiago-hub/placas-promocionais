@@ -68,6 +68,9 @@ public interface IStore
     void SaveTemplate(PlateTemplate template);
 
     void DeleteTemplate(string id);
+    LayoutColumnMap? ColumnMap(string layoutId);
+    void SaveColumnMap(LayoutColumnMap map);
+    void DeleteColumnMap(string layoutId);
 
     void SaveHistory(
         PrintBatch batch,
@@ -79,6 +82,15 @@ public interface IStore
 
     void Backup(string path);
 }
+
+public sealed record LayoutColumnMap(
+    string LayoutId,
+    IReadOnlyList<LayoutColumnPair> Columns,
+    string CopiesMode,
+    int CopiesValue,
+    string? CopiesColumn,
+    string EmptyFieldPolicy);
+public sealed record LayoutColumnPair(string Column, string Field);
 
 public static class FamilyPlates
 {
@@ -170,16 +182,54 @@ public static class GroupPlates
     }
 }
 
-public enum SpreadsheetFieldFormat { Text, Number, Currency, Date }
+public enum SpreadsheetFieldFormat { Auto, Text, Number, Currency, Date }
 
 public sealed record SpreadsheetMapping(string Field, int? ColumnIndex, SpreadsheetFieldFormat Format, bool Required);
 public sealed record SpreadsheetLine(int SourceRow, IReadOnlyList<object?> Cells);
-public sealed record SpreadsheetIssue(int SourceRow, string Field, string Message);
+public sealed record SpreadsheetIssue(int SourceRow, string Field, string Message, bool IsWarning = false);
 public sealed record SpreadsheetPlateRow(int SourceRow, IReadOnlyDictionary<string, string> Values, int Copies, IReadOnlyList<SpreadsheetIssue> Issues);
+public sealed record SpreadsheetColumnSuggestion(int ColumnIndex, double Confidence, string Reason);
+public enum SpreadsheetCopiesMode { OneForAll, Fixed, Column }
+public enum EmptyFieldPolicy { IgnoreLine, PrintBlank }
+public sealed record SpreadsheetResolveOptions(
+    SpreadsheetCopiesMode CopiesMode,
+    int CopiesValue,
+    int? CopiesColumn,
+    EmptyFieldPolicy EmptyFieldPolicy);
+public sealed record SpreadsheetResolvedLine(
+    int SourceRow,
+    IReadOnlyDictionary<string, string> Values,
+    int Copies,
+    IReadOnlyList<SpreadsheetIssue> Issues,
+    bool Selected,
+    string Status)
+{
+    public bool IsValid => Issues.All(issue => issue.IsWarning);
+}
+public sealed record SpreadsheetResolveSummary(
+    IReadOnlyList<SpreadsheetResolvedLine> Rows,
+    int ReadyPlates,
+    int IgnoredRows,
+    int CutTexts);
 
 public static class SpreadsheetMapper
 {
     private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
+    public static readonly IReadOnlyDictionary<string, string[]> Synonyms =
+        new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["preco"] = ["preco", "valor", "r$", "preco oferta", "preco venda", "valor final"],
+            ["preco_normal"] = ["preco normal", "valor normal", "preco regular", "preco de"],
+            ["descricao"] = ["descricao", "produto", "nome", "item"],
+            ["validade"] = ["validade", "data termino", "data de termino", "ate", "vencimento", "fim"],
+            ["inicio"] = ["inicio", "data inicio", "data de inicio", "vigencia inicio"],
+            ["codigo"] = ["codigo", "cod", "sku", "ean"],
+            ["condicao"] = ["condicao", "oferta"],
+            ["quantidade"] = ["quantidade", "qtd"],
+            ["subdescricao"] = ["subdescricao", "complemento"],
+            ["familia"] = ["familia"],
+            ["descricao_familia"] = ["descricao familia"]
+        };
 
     public static string NormalizeHeader(string value)
     {
@@ -190,21 +240,7 @@ public static class SpreadsheetMapper
 
     public static int? SuggestColumn(IReadOnlyList<string> headers, string field)
     {
-        var key = NormalizeHeader(field);
-        string[] aliases = field.ToLowerInvariant() switch
-        {
-            "codigo" => ["codigo", "codproduto", "produto"],
-            "descricao" => ["descricao", "descricaoproduto", "produto"],
-            "preco" => ["precooferta", "valorfinal", "precovenda", "preco"],
-            "preco_normal" => ["preconormal", "valornormal", "precoregular"],
-            "inicio" => ["datainicio", "inicio", "vigenciainicio"],
-            "validade" => ["datatermino", "validade", "termino", "vigenciatermino"],
-            "familia" => ["familia", "codigofamilia"],
-            "descricao_familia" => ["descricaofamilia", "familia"],
-            "quantidade" => ["quantidade", "qtd", "copia", "copias"],
-            "condicao" => ["condicao", "quantidade"],
-            _ => [field]
-        };
+        var aliases = Synonyms.TryGetValue(field, out var known) ? known : [field];
         foreach (var alias in aliases)
         {
             var normalizedAlias = NormalizeHeader(alias);
@@ -215,13 +251,162 @@ public static class SpreadsheetMapper
                     return i;
             }
         }
-        for (var i = 0; i < headers.Count; i++)
+        var exact = headers.ToList().FindIndex(header => NormalizeHeader(header) == NormalizeHeader(field));
+        return exact >= 0
+            ? exact : null;
+    }
+
+    public static IReadOnlyDictionary<string, SpreadsheetColumnSuggestion> SuggestMappings(
+        IReadOnlyList<string> headers,
+        IReadOnlyList<SpreadsheetLine> sampleLines,
+        IReadOnlyList<string> fields,
+        IReadOnlyList<LayoutColumnPair>? remembered = null)
+    {
+        var suggestions = new Dictionary<string, SpreadsheetColumnSuggestion>(StringComparer.OrdinalIgnoreCase);
+        var usedNature = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (remembered is not null)
         {
-            var candidate = NormalizeHeader(headers[i]);
-            if (candidate == key || (!string.IsNullOrEmpty(candidate) && (candidate.Contains(key) || key.Contains(candidate))))
-                return i;
+            foreach (var (columnName, field) in remembered)
+            {
+                if (!fields.Contains(field, StringComparer.OrdinalIgnoreCase)) continue;
+                var rememberedIndex = headers.ToList().FindIndex(header =>
+                    NormalizeHeader(header) == NormalizeHeader(columnName));
+                if (rememberedIndex >= 0 && !suggestions.ContainsKey(field))
+                {
+                    suggestions[field] = new(rememberedIndex, 1, "Mapeamento lembrado");
+                    usedNature[NormalizeHeader(headers[rememberedIndex])] = Nature(field);
+                }
+            }
         }
-        return null;
+        foreach (var field in fields)
+        {
+            if (suggestions.ContainsKey(field)) continue;
+            var suggested = SuggestColumn(headers, field);
+            if (suggested is { } columnIndex
+                && (!usedNature.TryGetValue(NormalizeHeader(headers[columnIndex]), out var used)
+                    || used == Nature(field)))
+            {
+                suggestions[field] = new(columnIndex, .99, "Nome da coluna");
+                usedNature[NormalizeHeader(headers[columnIndex])] = Nature(field);
+            }
+        }
+        foreach (var field in fields)
+        {
+            if (suggestions.ContainsKey(field)) continue;
+            var best = headers.Select((header, index) => (header, index))
+                .Where(x => !usedNature.TryGetValue(NormalizeHeader(x.header), out var nature) || nature == Nature(field))
+                .Select(x => (x.index, score: ContentConfidence(field, x.index, sampleLines)))
+                .OrderByDescending(x => x.score).FirstOrDefault();
+            if (best.score >= .85)
+            {
+                suggestions[field] = new(best.index, best.score, "Conteúdo das primeiras linhas");
+                usedNature[NormalizeHeader(headers[best.index])] = Nature(field);
+            }
+        }
+        return suggestions;
+    }
+
+    private static string Nature(string field) => NormalizeHeader(field) switch
+    {
+        "preco" or "preconormal" => "money",
+        "inicio" or "validade" => "date",
+        "descricao" or "subdescricao" or "descricaofamilia" => "text",
+        "codigo" => "code",
+        _ => NormalizeHeader(field)
+    };
+
+    private static double ContentConfidence(string field, int column, IReadOnlyList<SpreadsheetLine> lines)
+    {
+        var values = lines.Take(50).Select(x => column < x.Cells.Count ? x.Cells[column] : null)
+            .Where(x => !string.IsNullOrWhiteSpace(CellText(x))).ToList();
+        if (values.Count < 3) return 0;
+        var normalized = NormalizeHeader(field);
+        var money = values.Count(IsCurrencyShaped) / (double)values.Count;
+        var dates = values.Count(IsDateValue) / (double)values.Count;
+        var text = values.Count(x => x is string s && s.Trim().Length >= 12) / (double)values.Count;
+        if (normalized is "preco" or "preconormal") return money;
+        if (normalized is "validade" or "inicio") return dates;
+        if (normalized is "descricao" or "subdescricao" or "descricaofamilia") return text;
+        return 0;
+    }
+
+    private static bool IsMoneyValue(object? value)
+    {
+        if (value is DateTime) return false;
+        return TryParseDecimal(value, out _);
+    }
+
+    private static bool IsCurrencyShaped(object? value)
+    {
+        if (!IsMoneyValue(value)) return false;
+        if (value is string text)
+            return text.Contains("R$", StringComparison.OrdinalIgnoreCase)
+                || text.Contains(',') || text.Count(character => character == '.') == 1
+                    && text[(text.LastIndexOf('.') + 1)..].Length is 1 or 2;
+        if (value is double number) return number % 1 != 0;
+        if (value is decimal decimalNumber) return decimalNumber % 1 != 0;
+        return false;
+    }
+
+    private static bool IsDateValue(object? value)
+    {
+        if (value is DateTime) return true;
+        if (value is double number) return number > 20_000 && number < 80_000;
+        if (value is decimal decimalNumber) return decimalNumber > 20_000 && decimalNumber < 80_000;
+        if (value is int intNumber) return intNumber > 20_000 && intNumber < 80_000;
+        var text = CellText(value);
+        return DateOnly.TryParseExact(text.Length >= 10 ? text[..10] : text, "dd/MM/yyyy", Pt, DateTimeStyles.None, out _);
+    }
+
+    public static SpreadsheetResolveSummary ResolveLines(
+        IReadOnlyList<SpreadsheetLine> lines,
+        IReadOnlyList<SpreadsheetMapping> mappings,
+        SpreadsheetResolveOptions options,
+        Func<SpreadsheetResolvedLine, IReadOnlyList<SpreadsheetIssue>>? validateRow = null)
+    {
+        var rows = new List<SpreadsheetResolvedLine>();
+        foreach (var line in lines)
+        {
+            var resolved = Resolve([line], mappings, options.CopiesMode == SpreadsheetCopiesMode.Column ? options.CopiesColumn : null)[0];
+            var issues = resolved.Issues.ToList();
+            if (options.CopiesMode == SpreadsheetCopiesMode.Fixed
+                && options.CopiesValue is < 1 or > 500)
+                issues.Add(new(line.SourceRow, "Cópias", "Use de 1 a 500 cópias por placa."));
+            var copies = options.CopiesMode switch
+            {
+                SpreadsheetCopiesMode.OneForAll => 1,
+                SpreadsheetCopiesMode.Fixed => options.CopiesValue,
+                _ => resolved.Copies
+            };
+            if (options.CopiesMode == SpreadsheetCopiesMode.Column
+                && options.CopiesColumn is null)
+                issues.Add(new(line.SourceRow, "Cópias", "Escolha a coluna de cópias."));
+            var emptyRequired = issues.Any(x => x.Message == "Campo obrigatório vazio.");
+            if (emptyRequired && options.EmptyFieldPolicy == EmptyFieldPolicy.PrintBlank)
+                issues.RemoveAll(x => x.Message == "Campo obrigatório vazio.");
+            else if (emptyRequired)
+                issues.Add(new(line.SourceRow, "Linha", "Linha ignorada porque um campo obrigatório está vazio."));
+            var hasMappedEmptyField = mappings.Any(mapping =>
+                mapping.ColumnIndex is { } index
+                && (index >= line.Cells.Count || string.IsNullOrWhiteSpace(CellText(line.Cells[index]))));
+            if (hasMappedEmptyField && options.EmptyFieldPolicy == EmptyFieldPolicy.IgnoreLine
+                && !issues.Any(issue => issue.Field == "Linha"))
+                issues.Add(new(line.SourceRow, "Linha", "Linha ignorada porque um campo mapeado está vazio."));
+            if (validateRow is not null && issues.All(issue => issue.IsWarning))
+                issues.AddRange(validateRow(new SpreadsheetResolvedLine(line.SourceRow, resolved.Values, copies, issues, true, "")));
+            var selected = issues.All(issue => issue.IsWarning);
+            rows.Add(new(line.SourceRow, resolved.Values, copies, issues, selected,
+                selected ? (issues.Count == 0 ? "Pronta" : string.Join("; ", issues.Select(x => x.Message).Distinct()))
+                    : string.Join("; ", issues.Where(issue => !issue.IsWarning).Select(x => x.Message).Distinct())));
+        }
+        var ready = rows.Where(x => x.Selected).Sum(x => x.Copies);
+        var cut = rows.Count(x => x.Issues.Any(issue => issue.Message.Contains("não cabe", StringComparison.OrdinalIgnoreCase)));
+        var tooMany = ready > 2000;
+        if (tooMany)
+            rows = rows.Select(row => row.Selected
+                ? row with { Selected = false, Status = "Limite excedido: máximo de 2.000 placas." }
+                : row).ToList();
+        return new(rows, tooMany ? 0 : ready, rows.Count(x => !x.Selected), cut);
     }
 
     public static List<SpreadsheetPlateRow> Resolve(IReadOnlyList<SpreadsheetLine> lines, IReadOnlyList<SpreadsheetMapping> mappings, int? copiesColumn, CancellationToken cancellationToken = default)
@@ -238,21 +423,51 @@ public static class SpreadsheetMapper
             {
                 var raw = mapping.ColumnIndex is { } index && index < line.Cells.Count ? line.Cells[index] : null;
                 var text = CellText(raw);
+                if (NormalizeHeader(mapping.Field) == "codigo" && raw is double or decimal or int or long)
+                    issues.Add(new(line.SourceRow, mapping.Field,
+                        "A planilha guarda o código como número; zeros à esquerda não podem ser recuperados.", true));
                 if (mapping.Required && string.IsNullOrWhiteSpace(text))
                 { issues.Add(new(line.SourceRow, mapping.Field, "Campo obrigatório vazio.")); continue; }
                 if (string.IsNullOrWhiteSpace(text)) { values[mapping.Field] = ""; continue; }
                 try
                 {
-                    values[mapping.Field] = mapping.Format switch
+                    if (mapping.Format == SpreadsheetFieldFormat.Auto && HasAmbiguousFormat(mapping.Field, [raw]))
+                    {
+                        issues.Add(new(line.SourceRow, mapping.Field, "Formato ambíguo; escolha o formato manualmente."));
+                        values[mapping.Field] = text;
+                        continue;
+                    }
+                    var format = mapping.Format == SpreadsheetFieldFormat.Auto
+                        ? DetectFormat(mapping.Field, [raw]) : mapping.Format;
+                    if (mapping.Format == SpreadsheetFieldFormat.Auto)
+                    {
+                        var kind = NormalizeHeader(mapping.Field);
+                        var invalid = kind switch
+                        {
+                            "preco" or "preconormal" or "quantidade" => !TryParseDecimal(raw, out _),
+                            "validade" or "inicio" or "validadecurta" or "iniciocurto" => !IsDateValue(raw),
+                            _ => false
+                        };
+                        if (invalid)
+                        {
+                            issues.Add(new(line.SourceRow, mapping.Field,
+                                kind is "validade" or "inicio" or "validadecurta" or "iniciocurto"
+                                    ? "Data inválida; escolha o formato ou corrija a célula."
+                                    : "Valor numérico inválido; escolha o formato ou corrija a célula."));
+                            values[mapping.Field] = text;
+                            continue;
+                        }
+                    }
+                    values[mapping.Field] = format switch
                     {
                         SpreadsheetFieldFormat.Text => text,
                         SpreadsheetFieldFormat.Number => ParseDecimal(text).ToString("0.########", Pt),
                         SpreadsheetFieldFormat.Currency => ParseDecimal(text).ToString("C2", Pt),
-                        SpreadsheetFieldFormat.Date => ParseDate(text).ToString("dd/MM/yyyy", Pt),
+                        SpreadsheetFieldFormat.Date => ParseDate(raw).ToString("dd/MM/yyyy", Pt),
                         _ => text
                     };
                 }
-                catch (Exception ex) when (ex is FormatException or OverflowException)
+                catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
                 {
                     issues.Add(new(line.SourceRow, mapping.Field, mapping.Format == SpreadsheetFieldFormat.Date ? "Data inválida; use dd/MM/yyyy." : "Valor numérico inválido."));
                     values[mapping.Field] = text;
@@ -270,11 +485,65 @@ public static class SpreadsheetMapper
     public static bool TryParseDecimal(object? value, out decimal number)
     { try { number = ParseDecimal(CellText(value)); return true; } catch (Exception ex) when (ex is FormatException or OverflowException) { number = 0; return false; } }
 
+    public static SpreadsheetFieldFormat DetectFormat(string field, IReadOnlyList<object?> values)
+    {
+        var populated = values.Where(x => !string.IsNullOrWhiteSpace(CellText(x))).Take(50).ToList();
+        if (populated.Count == 0) return SpreadsheetFieldFormat.Text;
+        var kind = NormalizeHeader(field);
+        if (kind is "codigo" or "sku" or "ean") return SpreadsheetFieldFormat.Text;
+        if (kind is "validade" or "inicio" or "datatermino" or "datainicio")
+            return populated.All(IsDateValue) ? SpreadsheetFieldFormat.Date : SpreadsheetFieldFormat.Text;
+        if (kind is "preco" or "preconormal")
+            return populated.All(IsMoneyValue) ? SpreadsheetFieldFormat.Currency : SpreadsheetFieldFormat.Text;
+        if (kind is "quantidade" or "qtd" or "copias")
+            return populated.All(x => TryParseDecimal(x, out _)) ? SpreadsheetFieldFormat.Number : SpreadsheetFieldFormat.Text;
+        if (populated.All(IsDateValue)) return SpreadsheetFieldFormat.Date;
+        if (populated.All(IsMoneyValue)
+            && populated.Any(value => value is string text && text.Contains("R$", StringComparison.OrdinalIgnoreCase)))
+            return SpreadsheetFieldFormat.Currency;
+        if (populated.All(x => TryParseDecimal(x, out _))) return SpreadsheetFieldFormat.Number;
+        return SpreadsheetFieldFormat.Text;
+    }
+
+    public static string FormatExample(string field, object? value, SpreadsheetFieldFormat format)
+    {
+        if (value is null || string.IsNullOrWhiteSpace(CellText(value))) return "";
+        var detected = format == SpreadsheetFieldFormat.Auto
+            ? DetectFormat(field, [value]) : format;
+        try
+        {
+            return detected switch
+            {
+                SpreadsheetFieldFormat.Currency => ParseDecimal(CellText(value)).ToString("C2", Pt),
+                SpreadsheetFieldFormat.Number => ParseDecimal(CellText(value)).ToString("0.########", Pt),
+                SpreadsheetFieldFormat.Date => ParseDate(value).ToString("dd/MM/yyyy", Pt),
+                _ => CellText(value)
+            };
+        }
+        catch (Exception ex) when (ex is FormatException or OverflowException or ArgumentException)
+        {
+            return $"⚠ {CellText(value)}";
+        }
+    }
+
+    public static bool HasAmbiguousFormat(string field, IReadOnlyList<object?> values)
+    {
+        if (NormalizeHeader(field) is not ("preco" or "preconormal" or "quantidade" or "codigo")) return false;
+        return values.Take(50).Any(value =>
+        {
+            if (value is not string text || !text.Contains('.') || text.Contains(',')) return false;
+            var digits = text[(text.LastIndexOf('.') + 1)..];
+            return digits.Length == 3 && decimal.TryParse(text, NumberStyles.Number, CultureInfo.InvariantCulture, out _);
+        });
+    }
+
     private static decimal ParseDecimal(string text)
     {
         text = text.Replace("R$", "", StringComparison.OrdinalIgnoreCase).Trim();
         if (text.Length == 0) throw new FormatException();
-        return decimal.TryParse(text, NumberStyles.Number, Pt, out var pt) ? pt : decimal.Parse(text, NumberStyles.Number, CultureInfo.InvariantCulture);
+        if (text.Contains(','))
+            return decimal.Parse(text, NumberStyles.Number, Pt);
+        return decimal.Parse(text, NumberStyles.Number, CultureInfo.InvariantCulture);
     }
 
     private static int ParseCopies(string text) =>
@@ -285,6 +554,22 @@ public static class SpreadsheetMapper
         text = text.Trim();
         var datePart = text.Length >= 10 ? text[..10].Trim() : text;
         if (DateOnly.TryParseExact(datePart, "dd/MM/yyyy", Pt, DateTimeStyles.None, out var date)) return date;
+        throw new FormatException();
+    }
+
+    private static DateOnly ParseDate(object? value)
+    {
+        if (value is DateTime date) return DateOnly.FromDateTime(date);
+        if (value is double serial) return DateOnly.FromDateTime(DateTime.FromOADate(serial));
+        if (value is decimal decimalSerial && decimalSerial is >= 1 and <= 2_958_465)
+            return DateOnly.FromDateTime(DateTime.FromOADate((double)decimalSerial));
+        if (value is int intSerial && intSerial is >= 1 and <= 2_958_465)
+            return DateOnly.FromDateTime(DateTime.FromOADate(intSerial));
+        if (value is long longSerial && longSerial is >= 1 and <= 2_958_465)
+            return DateOnly.FromDateTime(DateTime.FromOADate(longSerial));
+        var text = CellText(value).Trim();
+        if (text.Length >= 10 && DateOnly.TryParseExact(text[..10], "dd/MM/yyyy", Pt, DateTimeStyles.None, out var parsed))
+            return parsed;
         throw new FormatException();
     }
 

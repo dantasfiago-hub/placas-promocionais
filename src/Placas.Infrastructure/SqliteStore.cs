@@ -37,6 +37,7 @@ public sealed class SqliteStore : IStore
             CREATE TABLE IF NOT EXISTS product_images(code TEXT PRIMARY KEY, image_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS family_images(key TEXT PRIMARY KEY, image_id TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY, json TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS layout_column_maps(layout_id TEXT PRIMARY KEY, json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, json TEXT NOT NULL);
             PRAGMA user_version=2;
             """;
@@ -839,8 +840,45 @@ public sealed class SqliteStore : IStore
     }
     public void DeleteTemplate(string id)
     {
-        using var db = Open(); using var command = db.CreateCommand(); command.CommandText = "DELETE FROM templates WHERE id=$id";
+        using var db = Open(); using var tx = db.BeginTransaction();
+        using var map = db.CreateCommand(); map.Transaction = tx;
+        map.CommandText = "DELETE FROM layout_column_maps WHERE layout_id=$id";
+        map.Parameters.AddWithValue("$id", id); map.ExecuteNonQuery();
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "DELETE FROM templates WHERE id=$id";
         command.Parameters.AddWithValue("$id", id); command.ExecuteNonQuery();
+        tx.Commit();
+    }
+    public LayoutColumnMap? ColumnMap(string layoutId)
+    {
+        using var db = Open(); using var command = db.CreateCommand();
+        command.CommandText = "SELECT json FROM layout_column_maps WHERE layout_id=$id";
+        command.Parameters.AddWithValue("$id", layoutId);
+        return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<LayoutColumnMap>(json) : null;
+    }
+    public void SaveColumnMap(LayoutColumnMap map)
+    {
+        var columns = map.Columns.Select(pair => new LayoutColumnPair(
+            Placas.Application.SpreadsheetMapper.NormalizeHeader(pair.Column),
+            pair.Field.Trim())).ToList();
+        var safe = map with
+        {
+            Columns = columns,
+            CopiesColumn = map.CopiesColumn is null
+                ? null : Placas.Application.SpreadsheetMapper.NormalizeHeader(map.CopiesColumn)
+        };
+        using var db = Open(); using var command = db.CreateCommand();
+        command.CommandText = "INSERT INTO layout_column_maps(layout_id,json) VALUES($id,$json) ON CONFLICT(layout_id) DO UPDATE SET json=$json";
+        command.Parameters.AddWithValue("$id", safe.LayoutId);
+        command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(safe));
+        command.ExecuteNonQuery();
+    }
+    public void DeleteColumnMap(string layoutId)
+    {
+        using var db = Open(); using var command = db.CreateCommand();
+        command.CommandText = "DELETE FROM layout_column_maps WHERE layout_id=$id";
+        command.Parameters.AddWithValue("$id", layoutId);
+        command.ExecuteNonQuery();
     }
     public void SaveHistory(PrintBatch batch, string status, string detail)
     {

@@ -99,6 +99,37 @@ public sealed class BatchRow(PriceItem item, int copies)
     public string Description => Item.Description;
 }
 public sealed record BatchDisplayRow(string Description, int Copies, int Index, PriceItem? Item = null);
+public sealed class SpreadsheetGridRow(SpreadsheetResolvedLine resolved) : INotifyPropertyChanged
+{
+    private bool selected = resolved.Selected;
+    private string? statusOverride;
+    public SpreadsheetResolvedLine Resolved { get; } = resolved;
+    public int SourceRow => Resolved.SourceRow;
+    public int Copies => Resolved.Copies;
+    public string Status => statusOverride ?? Resolved.Status;
+    public bool IsValid => Resolved.IsValid && statusOverride is null;
+    public string? StatusOverride
+    {
+        get => statusOverride;
+        set
+        {
+            statusOverride = value;
+            if (value is not null) Selected = false;
+            PropertyChanged?.Invoke(this, new(nameof(Status)));
+            PropertyChanged?.Invoke(this, new(nameof(IsValid)));
+        }
+    }
+    public bool Selected
+    {
+        get => selected;
+        set
+        {
+            selected = value && IsValid;
+            PropertyChanged?.Invoke(this, new(nameof(Selected)));
+        }
+    }
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
 
 public partial class MainWindow : MetroWindow
 {
@@ -1468,9 +1499,12 @@ public partial class MainWindow : MetroWindow
                 : batch.Items.Select(x => PlateData.Catalog(x.Product));
             foreach (var data in plates)
             {
-                var text = PlateRules.Resolve(element.Text, data);
-                if (!PlateRules.TextFitsInElement(element, text))
-                    throw new InvalidOperationException($"Texto não cabe na fonte mínima no campo da placa: \"{text}\"");
+                try { renderer.Element(element, data); }
+                catch (InvalidOperationException ex) when (ex.Message.Contains("não cabe", StringComparison.OrdinalIgnoreCase))
+                {
+                    var field = System.Text.RegularExpressions.Regex.Match(element.Text ?? "", @"\{([^{}]+)\}").Groups[1].Value;
+                    throw new InvalidOperationException($"Texto não cabe na fonte mínima no campo {FriendlySpreadsheetField(field)}.");
+                }
             }
         }
         return batch;
@@ -1478,220 +1512,634 @@ public partial class MainWindow : MetroWindow
 
     private async void SpreadsheetBatchClick(object sender, RoutedEventArgs e)
     {
-        var dialog = new OpenFileDialog
-        {
-            Title = "Escolher planilha",
-            Filter = "Planilhas|*.xlsx;*.xls;*.csv",
-            Multiselect = false
-        };
-        if (dialog.ShowDialog(this) != true) return;
-
-        var path = dialog.FileName;
+        var path = "";
         SpreadsheetData? data = null;
-        IReadOnlyList<SpreadsheetPlateRow> resolved = [];
+        IReadOnlyList<string> headers = [];
+        IReadOnlyList<SpreadsheetLine> inputLines = [];
+        var resultRows = new ObservableCollection<SpreadsheetGridRow>();
+        var fieldControls = new Dictionary<string, (ComboBox Column, ComboBox Format, CheckBox Required, TextBlock State, TextBlock Example, Button FormatButton)>(StringComparer.OrdinalIgnoreCase);
+        var retainedMappings = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        PlateTemplate? selectedTemplate = null;
+        var lineIndex = 0;
+        var loading = false;
+        IReadOnlyDictionary<string, SpreadsheetColumnSuggestion> inferred =
+            new Dictionary<string, SpreadsheetColumnSuggestion>(StringComparer.OrdinalIgnoreCase);
+        var customRenderer = new PlateRenderer { ImageLoader = store.GetImage };
         var window = new Window
         {
             Owner = this,
-            Title = "Criação em massa por planilha",
-            Width = Math.Min(1100, SystemParameters.WorkArea.Width),
-            Height = Math.Min(720, SystemParameters.WorkArea.Height),
+            Title = "Impressão em lote por planilha",
+            Width = Math.Min(1320, SystemParameters.WorkArea.Width),
+            Height = Math.Min(860, SystemParameters.WorkArea.Height),
+            MinWidth = 850,
+            MinHeight = 620,
+            ResizeMode = ResizeMode.CanResize,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var root = new DockPanel { Margin = new Thickness(12) };
-        var controls = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
-        controls.Children.Add(new TextBlock { Text = "Aba:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
-        var sheets = new ComboBox { Width = 180 };
-        controls.Children.Add(sheets);
-        controls.Children.Add(new TextBlock { Text = "Linha do cabeçalho:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
-        var headerRow = new ComboBox { Width = 80 };
-        controls.Children.Add(headerRow);
-        controls.Children.Add(new TextBlock { Text = "Layout:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
-        var layout = new ComboBox { Width = 220, DisplayMemberPath = "Name", ItemsSource = store.Templates() };
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var fileRow = new WrapPanel();
+        var chooseFile = new Button { Content = "Escolher planilha…", Margin = new Thickness(0, 0, 8, 0) };
+        var reloadFile = new Button { Content = "Recarregar", Margin = new Thickness(0, 0, 8, 0) };
+        var fileName = new TextBlock { Text = "Nenhuma planilha escolhida.", VerticalAlignment = VerticalAlignment.Center, MaxWidth = 600, TextTrimming = TextTrimming.CharacterEllipsis };
+        fileRow.Children.Add(chooseFile);
+        fileRow.Children.Add(reloadFile);
+        fileRow.Children.Add(fileName);
+        header.Children.Add(fileRow);
+
+        var optionsRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var sheetLabel = new TextBlock { Text = "Aba:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+        var sheets = new ComboBox { MinWidth = 150, MaxWidth = 240, Margin = new Thickness(0, 0, 14, 0) };
+        var layout = new ComboBox { MinWidth = 180, MaxWidth = 280, DisplayMemberPath = "Name", ItemsSource = store.Templates(), Margin = new Thickness(0, 0, 14, 0) };
         layout.SelectedIndex = 0;
-        controls.Children.Add(layout);
-        controls.Children.Add(new TextBlock { Text = "Cópias (coluna):", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 6, 0) });
-        var copies = new ComboBox { Width = 180 };
-        controls.Children.Add(copies);
-        DockPanel.SetDock(controls, Dock.Top);
-        root.Children.Add(controls);
+        var noHeader = new CheckBox { Content = "A primeira linha não é cabeçalho", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        optionsRow.Children.Add(sheetLabel);
+        optionsRow.Children.Add(sheets);
+        optionsRow.Children.Add(new TextBlock { Text = "Layout:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        optionsRow.Children.Add(layout);
+        optionsRow.Children.Add(noHeader);
+        header.Children.Add(optionsRow);
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
 
-        var bottom = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 8, 0, 0) };
-        var status = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0), TextWrapping = TextWrapping.Wrap };
-        var create = new Button { Content = "Gerar lote", Style = (Style)FindResource("PrimaryButton"), IsEnabled = false };
-        var cancel = new Button { Content = "Fechar", IsCancel = true, Margin = new Thickness(6, 0, 0, 0) };
-        bottom.Children.Add(status); bottom.Children.Add(create); bottom.Children.Add(cancel);
-        DockPanel.SetDock(bottom, Dock.Bottom);
-        root.Children.Add(bottom);
+        var footer = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var copiesRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 6) };
+        var copiesMode = new ComboBox { Width = 150, ItemsSource = new[] { "1 para todas", "N para todas", "Usar coluna…" }, SelectedIndex = 0, Margin = new Thickness(0, 0, 8, 0) };
+        var copiesNumber = new TextBox { Width = 55, Text = "1", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 8, 0) };
+        var copiesColumn = new ComboBox { Width = 180, Visibility = Visibility.Collapsed, IsEnabled = false };
+        var emptyPolicy = new ComboBox { Width = 210, ItemsSource = new[] { "Ignorar linha com campo vazio", "Imprimir campos em branco" }, SelectedIndex = 0, Margin = new Thickness(14, 0, 8, 0) };
+        var remember = new CheckBox { Content = "Lembrar para este layout", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
+        var forget = new Button { Content = "Esquecer mapeamento deste layout", Margin = new Thickness(0, 0, 8, 0) };
+        copiesRow.Children.Add(new TextBlock { Text = "Cópias:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        copiesRow.Children.Add(copiesMode);
+        copiesRow.Children.Add(copiesNumber);
+        copiesRow.Children.Add(copiesColumn);
+        copiesRow.Children.Add(new TextBlock { Text = "Campo vazio:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 6, 0) });
+        copiesRow.Children.Add(emptyPolicy);
+        copiesRow.Children.Add(remember);
+        copiesRow.Children.Add(forget);
+        footer.Children.Add(copiesRow);
 
-        var mappingPanel = new StackPanel { MaxWidth = 350 };
-        var preview = new DataGrid { IsReadOnly = true, AutoGenerateColumns = true, MaxHeight = 420 };
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(350) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Grid.SetColumn(mappingPanel, 0); Grid.SetColumn(preview, 1);
-        grid.Children.Add(mappingPanel); grid.Children.Add(preview);
-        root.Children.Add(grid);
+        var footerButtons = new DockPanel();
+        var summary = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Text = "Confira se cada campo está com a coluna certa." };
+        var create = new Button { Content = "Imprimir 0 placas (0 ignoradas)", Style = (Style)FindResource("PrimaryButton"), IsEnabled = false, Margin = new Thickness(8, 0, 0, 0) };
+        var close = new Button { Content = "Fechar", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
+        DockPanel.SetDock(create, Dock.Right);
+        DockPanel.SetDock(close, Dock.Right);
+        footerButtons.Children.Add(create);
+        footerButtons.Children.Add(close);
+        footerButtons.Children.Add(summary);
+        footer.Children.Add(footerButtons);
+        DockPanel.SetDock(footer, Dock.Bottom);
+        root.Children.Add(footer);
 
-        var mappings = new Dictionary<string, (ComboBox Column, ComboBox Format, CheckBox Required)>();
-        var fieldFormatCombo = new Func<ComboBox>(() =>
+        var content = new Grid();
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.15, GridUnitType.Star), MinHeight = 250 });
+        content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 170 });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(42, GridUnitType.Star), MinWidth = 300 });
+        content.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58, GridUnitType.Star), MinWidth = 360 });
+
+        var previewPanel = new DockPanel { Margin = new Thickness(0, 0, 8, 8) };
+        var previewTitle = new TextBlock { Text = "Prévia da placa", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(previewTitle, Dock.Top);
+        previewPanel.Children.Add(previewTitle);
+        var previewHost = new Border
         {
-            var combo = new ComboBox();
-            foreach (var item in Enum.GetNames<SpreadsheetFieldFormat>())
-                combo.Items.Add(item);
-            combo.SelectedIndex = 0;
-            return combo;
-        });
+            BorderThickness = new Thickness(1),
+            BorderBrush = (Brush)FindResource("BorderBrush"),
+            Background = (Brush)FindResource("SurfaceBrush"),
+            Padding = new Thickness(12),
+            Child = new Viewbox { Stretch = Stretch.Uniform, Child = new Grid() }
+        };
+        var previewViewbox = (Viewbox)previewHost.Child;
+        var previewCanvasHost = (Grid)previewViewbox.Child;
+        var previewScroll = new ScrollViewer { Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        previewPanel.Children.Add(previewScroll);
+        var navigation = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+        var previousLine = new Button { Content = "◀", ToolTip = "Linha anterior" };
+        var nextLine = new Button { Content = "▶", ToolTip = "Próxima linha" };
+        var lineLabel = new TextBlock { Text = "Linha 0 de 0", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
+        navigation.Children.Add(previousLine); navigation.Children.Add(lineLabel); navigation.Children.Add(nextLine);
+        DockPanel.SetDock(navigation, Dock.Bottom);
+        previewPanel.Children.Add(navigation);
+        Grid.SetRow(previewPanel, 0); Grid.SetColumn(previewPanel, 0);
+        content.Children.Add(previewPanel);
 
-        Action reload = () => { };
-        void RefreshMappings()
+        var mappingPanel = new DockPanel { Margin = new Thickness(8, 0, 0, 8) };
+        var mappingHeading = new StackPanel { Margin = new Thickness(0, 0, 0, 6) };
+        mappingHeading.Children.Add(new TextBlock { Text = "O que vai em cada campo", FontWeight = FontWeights.SemiBold });
+        mappingHeading.Children.Add(new TextBlock { Text = "Confira se cada campo está com a coluna certa.", Foreground = (Brush)FindResource("TextSecondaryBrush"), FontSize = 11 });
+        DockPanel.SetDock(mappingHeading, Dock.Top);
+        mappingPanel.Children.Add(mappingHeading);
+        var mappingItems = new StackPanel();
+        var mappingScroll = new ScrollViewer { Content = mappingItems, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        mappingPanel.Children.Add(mappingScroll);
+        Grid.SetRow(mappingPanel, 0); Grid.SetColumn(mappingPanel, 1);
+        content.Children.Add(mappingPanel);
+
+        var linesGrid = new DataGrid
         {
-            mappingPanel.Children.Clear();
+            AutoGenerateColumns = false,
+            CanUserAddRows = false,
+            IsReadOnly = false,
+            SelectionMode = DataGridSelectionMode.Single,
+            SelectionUnit = DataGridSelectionUnit.FullRow,
+            ItemsSource = resultRows,
+            Margin = new Thickness(0, 0, 0, 0)
+        };
+        linesGrid.Columns.Add(new DataGridCheckBoxColumn { Header = "Usar", Binding = new System.Windows.Data.Binding(nameof(SpreadsheetGridRow.Selected)) { Mode = System.Windows.Data.BindingMode.TwoWay }, Width = 48 });
+        linesGrid.Columns.Add(new DataGridTextColumn { Header = "Linha", Binding = new System.Windows.Data.Binding(nameof(SpreadsheetGridRow.SourceRow)), IsReadOnly = true, Width = 60 });
+        var mappedValueColumns = new Dictionary<string, DataGridTextColumn>(StringComparer.OrdinalIgnoreCase);
+        linesGrid.Columns.Add(new DataGridTextColumn { Header = "Cópias", Binding = new System.Windows.Data.Binding(nameof(SpreadsheetGridRow.Copies)), IsReadOnly = true, Width = 65 });
+        linesGrid.Columns.Add(new DataGridTextColumn { Header = "Status", Binding = new System.Windows.Data.Binding(nameof(SpreadsheetGridRow.Status)), IsReadOnly = true, Width = new DataGridLength(1, DataGridLengthUnitType.Star), MinWidth = 180 });
+        Grid.SetRow(linesGrid, 1); Grid.SetColumnSpan(linesGrid, 2);
+        content.Children.Add(linesGrid);
+        root.Children.Add(content);
+
+        List<string> activeFields = [];
+        Action recompute = () => { };
+        Action calculatePreview = () => { };
+        var previewGeneration = 0;
+        var mappingDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(220) };
+        mappingDebounce.Tick += (_, _) =>
+        {
+            mappingDebounce.Stop();
+            calculatePreview();
+        };
+        recompute = () =>
+        {
+            mappingDebounce.Stop();
+            mappingDebounce.Start();
+        };
+        Action buildFieldControls = () => { };
+        Action renderCurrentLine = () => { };
+
+        static int SelectedColumn(ComboBox combo) => combo.SelectedIndex > 0 ? combo.SelectedIndex - 1 : -1;
+        buildFieldControls = () =>
+        {
             if (data is null || layout.SelectedItem is not PlateTemplate template) return;
-            var fields = PlateRules.AllowedFields(template)
-                .Where(PlateRules.Tokens.Contains)
-                .Concat(template.CustomFields ?? [])
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            mappings.Clear();
-            foreach (var field in fields)
+            selectedTemplate = template;
+            var remembered = store.ColumnMap(template.Id);
+            inferred = SpreadsheetMapper.SuggestMappings(headers, inputLines.Take(50).ToList(), activeFields, remembered?.Columns);
+            fieldControls.Clear();
+            mappingItems.Children.Clear();
+            mappedValueColumns.Clear();
+            while (linesGrid.Columns.Count > 4) linesGrid.Columns.RemoveAt(2);
+            foreach (var field in activeFields)
             {
-                var row = new Grid { Margin = new Thickness(0, 2, 8, 2) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(120) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.Children.Add(new TextBlock { Text = field, VerticalAlignment = VerticalAlignment.Center });
-                var column = new ComboBox { ItemsSource = new[] { "(não usar)" }.Concat(data.Headers).ToList() };
-                var suggested = SpreadsheetMapper.SuggestColumn(data.Headers, field);
-                column.SelectedIndex = suggested is { } index ? index + 1 : 0;
-                var format = fieldFormatCombo();
-                var normalizedField = SpreadsheetMapper.NormalizeHeader(field);
-                format.SelectedItem = normalizedField switch
+                var column = new DataGridTextColumn
                 {
-                    "preco" or "preconormal" or "precooferta" => "Currency",
-                    "inicio" or "datainicio" or "validade" or "datatermino" => "Date",
-                    "quantidade" or "qtd" or "copia" or "copias" => "Number",
-                    _ => "Text"
+                    Header = FriendlySpreadsheetField(field),
+                    Binding = new System.Windows.Data.Binding($"Resolved.Values[{field}]"),
+                    IsReadOnly = true,
+                    Width = 130
                 };
-                format.Margin = new Thickness(0, 2, 0, 0);
-                var required = new CheckBox { Content = "Obrigatório", Margin = new Thickness(0, 2, 0, 0) };
-                var box = new StackPanel();
-                box.Children.Add(column); box.Children.Add(format); box.Children.Add(required);
-                Grid.SetColumn(box, 1); row.Children.Add(box);
-                mappingPanel.Children.Add(row);
-                mappings[field] = (column, format, required);
-                column.SelectionChanged += (_, _) => reload();
-                format.SelectionChanged += (_, _) => reload();
-                required.Checked += (_, _) => reload();
-                required.Unchecked += (_, _) => reload();
+                linesGrid.Columns.Insert(linesGrid.Columns.Count - 2, column);
+                mappedValueColumns[field] = column;
             }
-            copies.ItemsSource = null;
-            var copyItems = new[] { "(não usar; padrão 1)" }.Concat(data.Headers).ToList();
-            copies.ItemsSource = copyItems;
-            copies.SelectedIndex = copyItems.FindIndex(x => SpreadsheetMapper.NormalizeHeader(x).Contains("copia"));
-            reload();
-        }
-
-        async Task LoadData(int sheetIndex, int headerIndex)
-        {
-            var reader = new SpreadsheetReader();
-            data = await Task.Run(() => Path.GetExtension(path).ToLowerInvariant() == ".csv"
-                ? reader.ReadCsv(path, CancellationToken.None, headerIndex)
-                : reader.Read(path, CancellationToken.None, sheetIndex, headerIndex));
-            headerRow.ItemsSource = Enumerable.Range(1, Math.Min(data.Lines.Count + headerIndex + 5, 100)).ToList();
-            headerRow.SelectedItem = headerIndex + 1;
-            sheets.ItemsSource = data.Sheets.Select(x => x.Name).ToList();
-            sheets.SelectedIndex = data.SelectedSheetIndex;
-            RefreshMappings();
-            foreach (var warning in data.Warnings)
-                status.Text = warning;
-        }
-
-        reload = () =>
-        {
-            if (data is null || layout.SelectedItem is not PlateTemplate template) return;
-            var mapList = new List<SpreadsheetMapping>();
-            foreach (var pair in mappings)
+            var columnChoices = new[] { "(não usar)" }.Concat(headers).ToList();
+            foreach (var field in activeFields)
             {
-                var selected = pair.Value.Column.SelectedIndex;
-                mapList.Add(new SpreadsheetMapping(pair.Key, selected > 0 ? selected - 1 : null,
-                    Enum.Parse<SpreadsheetFieldFormat>((string)pair.Value.Format.SelectedItem),
-                    pair.Value.Required.IsChecked == true));
-            }
-            var copyIndex = copies.SelectedIndex > 0 ? copies.SelectedIndex - 1 : (int?)null;
-            resolved = SpreadsheetMapper.Resolve(data.Lines, mapList, copyIndex);
-            var rows = resolved.Select(row => new
-            {
-                Linha = row.SourceRow,
-                Cópias = row.Copies,
-                Problemas = string.Join(" | ", row.Issues.Select(x => $"{x.Field}: {x.Message}")),
-                Valores = string.Join(" • ", row.Values.Select(x => $"{x.Key}={x.Value}"))
-            }).Take(20).ToList();
-            preview.ItemsSource = rows;
-            var overflow = new List<string>();
-            foreach (var row in resolved.Where(x => x.Issues.Count == 0))
-            {
-                var dataPlate = new PlateData(row.Values);
-                foreach (var element in template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
+                var rowPanel = new DockPanel { Margin = new Thickness(0, 2, 6, 5), LastChildFill = true };
+                var state = new TextBlock { Text = "⚠ Sem coluna", ToolTip = "Sem coluna vinculada", Width = 105, VerticalAlignment = VerticalAlignment.Top, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+                DockPanel.SetDock(state, Dock.Left);
+                rowPanel.Children.Add(state);
+                var column = new ComboBox { ItemsSource = columnChoices, MinWidth = 140, Margin = new Thickness(4, 0, 4, 0) };
+                var hasSuggestion = inferred.TryGetValue(field, out var suggestion);
+                var hasRetainedMapping = retainedMappings.TryGetValue(field, out var retainedHeader);
+                var retainedIndex = hasRetainedMapping && retainedHeader is not null
+                    ? headers.ToList().FindIndex(header => SpreadsheetMapper.NormalizeHeader(header) == retainedHeader)
+                    : -1;
+                if (hasRetainedMapping) column.SelectedIndex = retainedIndex >= 0 ? retainedIndex + 1 : 0;
+                else if (hasSuggestion) column.SelectedIndex = suggestion!.ColumnIndex + 1;
+                else column.SelectedIndex = 0;
+                DockPanel.SetDock(column, Dock.Top);
+                rowPanel.Children.Add(column);
+                var format = new ComboBox { ItemsSource = new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" }, SelectedIndex = 0, Visibility = Visibility.Collapsed };
+                var formatButton = new Button { Content = "formato…", Padding = new Thickness(4, 1, 4, 1), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 2, 4, 2), ToolTip = "Alterar formato detectado" };
+                formatButton.ContextMenu = new ContextMenu();
+                foreach (var choice in new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" })
                 {
-                    var text = PlateRules.Resolve(element.Text, dataPlate);
-                    if (!PlateRules.TextFitsInElement(element, text))
+                    var menuItem = new MenuItem { Header = choice };
+                    menuItem.Click += (_, _) => { format.SelectedIndex = Array.IndexOf(new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" }, choice); recompute(); };
+                    formatButton.ContextMenu.Items.Add(menuItem);
+                }
+                formatButton.Click += (_, _) => formatButton.ContextMenu.IsOpen = true;
+                var required = new CheckBox { Content = "Obrigatório", IsChecked = field.Equals("preco", StringComparison.OrdinalIgnoreCase), Margin = new Thickness(4, 2, 4, 2) };
+                var example = new TextBlock { Text = "Exemplo: —", Foreground = (Brush)FindResource("TextSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(4, 2, 4, 2), ToolTip = "Exemplo da linha atual no formato final" };
+                var label = new TextBlock { Text = FriendlySpreadsheetField(field), FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 1, 4, 1) };
+                var details = new StackPanel();
+                details.Children.Add(label);
+                details.Children.Add(example);
+                details.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { required, formatButton } });
+                details.Children.Add(format);
+                rowPanel.Children.Add(details);
+                mappingItems.Children.Add(rowPanel);
+                fieldControls[field] = (column, format, required, state, example, formatButton);
+                column.SelectionChanged += (_, _) => recompute();
+                format.SelectionChanged += (_, _) => recompute();
+                required.Checked += (_, _) => recompute();
+                required.Unchecked += (_, _) => recompute();
+                label.ToolTip = !hasSuggestion ? "Escolha a coluna da planilha que contém este campo." : $"Sugestão: {suggestion!.Reason}";
+            }
+            copiesColumn.ItemsSource = columnChoices;
+            copiesColumn.SelectedIndex = 0;
+            if (remembered is not null)
+            {
+                copiesMode.SelectedIndex = remembered.CopiesMode switch { "Fixed" => 1, "Column" => 2, _ => 0 };
+                copiesNumber.Text = remembered.CopiesValue.ToString(CultureInfo.InvariantCulture);
+                var rememberedCopyColumn = headers.ToList().FindIndex(h => SpreadsheetMapper.NormalizeHeader(h) == remembered.CopiesColumn);
+                if (rememberedCopyColumn >= 0) copiesColumn.SelectedIndex = rememberedCopyColumn + 1;
+                emptyPolicy.SelectedIndex = remembered.EmptyFieldPolicy == nameof(EmptyFieldPolicy.PrintBlank) ? 1 : 0;
+            }
+            recompute();
+        };
+
+        void SetFieldStatus(string field, string glyph, string explanation, string exampleText)
+        {
+            if (!fieldControls.TryGetValue(field, out var controls)) return;
+            var label = glyph switch
+            {
+                "✔" => "Válido",
+                "⚠" when explanation.Contains("Sem coluna", StringComparison.OrdinalIgnoreCase) => "Sem coluna",
+                "⚠" => "Verificar",
+                "✖" => "Erro",
+                _ => "Estado"
+            };
+            controls.State.Text = $"{glyph} {label}";
+            controls.State.ToolTip = explanation;
+            controls.Example.Text = string.IsNullOrWhiteSpace(exampleText) ? "Exemplo: —" : $"Exemplo: {exampleText}";
+        }
+
+        renderCurrentLine = () =>
+        {
+            previewCanvasHost.Children.Clear();
+            if (selectedTemplate is null || inputLines.Count == 0)
+            {
+                lineLabel.Text = "Linha 0 de 0";
+                return;
+            }
+            lineIndex = Math.Clamp(lineIndex, 0, inputLines.Count - 1);
+            var line = inputLines[lineIndex];
+            lineLabel.Text = $"Linha {lineIndex + 1} de {inputLines.Count} (planilha: {line.SourceRow})";
+            previousLine.IsEnabled = lineIndex > 0;
+            nextLine.IsEnabled = lineIndex < inputLines.Count - 1;
+            var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (field, controls) in fieldControls)
+            {
+                var columnIndex = SelectedColumn(controls.Column);
+                var raw = columnIndex >= 0 && columnIndex < line.Cells.Count ? line.Cells[columnIndex] : null;
+                var selectedFormat = (SpreadsheetFieldFormat)Math.Max(0, controls.Format.SelectedIndex);
+                values[field] = columnIndex >= 0 ? SpreadsheetMapper.FormatExample(field, raw, selectedFormat) : "";
+                var rawText = SpreadsheetMapper.CellText(raw);
+                var example = rawText.Length > 0 && values[field] != rawText ? $"{rawText} → {values[field]}" : values[field];
+                controls.Example.Text = string.IsNullOrWhiteSpace(example) ? "Exemplo: —" : $"Exemplo: {example}";
+            }
+            var dataPlate = new PlateData(values);
+            try
+            {
+                PlateRules.ValidateTemplate(selectedTemplate);
+                var canvas = new Canvas
+                {
+                    Width = PlateRenderer.Dip(selectedTemplate.WidthMm),
+                    Height = PlateRenderer.Dip(selectedTemplate.HeightMm),
+                    Background = (Brush)new BrushConverter().ConvertFromString(selectedTemplate.Background)!
+                };
+                foreach (var element in selectedTemplate.Elements.OrderByDescending(x => x.IsImage))
+                {
+                    var child = customRenderer.Element(element, dataPlate);
+                    if (child is null) continue;
+                    var field = System.Text.RegularExpressions.Regex.Match(element.Text ?? "", @"\{([^{}]+)\}").Groups[1].Value;
+                    if (fieldControls.TryGetValue(field, out var control))
                     {
-                        overflow.Add($"Linha {row.SourceRow}: texto não cabe na fonte mínima.");
-                        break;
+                        child.Cursor = Cursors.Hand;
+                        child.ToolTip = FriendlySpreadsheetField(field);
+                        child.MouseLeftButtonUp += (_, args) =>
+                        {
+                            control.Column.Focus();
+                            control.Column.IsDropDownOpen = true;
+                            args.Handled = true;
+                        };
                     }
+                    Canvas.SetLeft(child, PlateRenderer.Dip(element.X));
+                    Canvas.SetTop(child, PlateRenderer.Dip(element.Y));
+                    canvas.Children.Add(child);
+                }
+                previewCanvasHost.Children.Add(canvas);
+                previewTitle.Text = "Prévia da placa";
+            }
+            catch (InvalidOperationException ex)
+            {
+                previewTitle.Text = ex.Message.Contains("Texto não cabe", StringComparison.OrdinalIgnoreCase)
+                    ? "⚠ Texto não cabe na fonte mínima; confira o campo e a linha na tabela."
+                    : $"⚠ {ex.Message}";
+            }
+        };
+
+        calculatePreview = async () =>
+        {
+            if (loading || data is null || selectedTemplate is null || fieldControls.Count == 0) return;
+            var hadRows = resultRows.Count > 0;
+            var selectedSourceRows = resultRows.Where(x => x.Selected).Select(x => x.SourceRow).ToHashSet();
+            var mappings = fieldControls.Select(pair => new SpreadsheetMapping(
+                pair.Key,
+                SelectedColumn(pair.Value.Column) is var index && index >= 0 ? index : null,
+                (SpreadsheetFieldFormat)Math.Max(0, pair.Value.Format.SelectedIndex),
+                pair.Value.Required.IsChecked == true)).ToList();
+            var copiesModeValue = copiesMode.SelectedIndex;
+            var fixedCopies = int.TryParse(copiesNumber.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedCopies) ? parsedCopies : 0;
+            var copyIndex = SelectedColumn(copiesColumn);
+            var copyMode = copiesModeValue switch
+            {
+                1 => SpreadsheetCopiesMode.Fixed,
+                2 => SpreadsheetCopiesMode.Column,
+                _ => SpreadsheetCopiesMode.OneForAll
+            };
+            var emptyPolicyValue = emptyPolicy.SelectedIndex == 1 ? EmptyFieldPolicy.PrintBlank : EmptyFieldPolicy.IgnoreLine;
+            SpreadsheetResolveSummary summaryResult;
+            var generation = ++previewGeneration;
+            var templateSnapshot = selectedTemplate;
+            var linesSnapshot = inputLines.ToList();
+            try
+            {
+                summaryResult = await Task.Run(() =>
+                {
+                    return SpreadsheetMapper.ResolveLines(linesSnapshot, mappings,
+                        new SpreadsheetResolveOptions(copyMode, fixedCopies, copyIndex >= 0 ? copyIndex : null, emptyPolicyValue),
+                        row =>
+                        {
+                            var plateData = new PlateData(row.Values);
+                            foreach (var element in templateSnapshot.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
+                            {
+                                var text = PlateRules.Resolve(element.Text, plateData);
+                                if (!PlateRules.TextFitsInElement(element, text))
+                                {
+                                    var field = System.Text.RegularExpressions.Regex.Match(element.Text ?? "", @"\{([^{}]+)\}").Groups[1].Value;
+                                    return [new SpreadsheetIssue(row.SourceRow, field, $"Texto não cabe no campo {FriendlySpreadsheetField(field)}.")];
+                                }
+                            }
+                            return [];
+                        });
+                });
+            }
+            catch (InvalidOperationException ex)
+            {
+                summary.Text = ex.Message;
+                create.IsEnabled = false;
+                return;
+            }
+            if (generation != previewGeneration) return;
+
+            var newRows = new List<SpreadsheetGridRow>();
+            foreach (var row in summaryResult.Rows)
+            {
+                var issues = row.Issues.ToList();
+                var transformed = row with
+                {
+                    Issues = issues,
+                    Selected = row.Selected && issues.All(issue => issue.IsWarning),
+                    Status = issues.Count == 0 ? "Pronta" : string.Join("; ", issues.Select(x => x.Message).Distinct())
+                };
+                var gridRow = new SpreadsheetGridRow(transformed);
+                gridRow.Selected = (hadRows ? selectedSourceRows.Contains(row.SourceRow) : transformed.Selected)
+                    && transformed.IsValid;
+                newRows.Add(gridRow);
+                foreach (var field in activeFields)
+                {
+                    var fieldIssues = issues.Where(x => x.Field.Equals(field, StringComparison.OrdinalIgnoreCase)).ToList();
+                    var control = fieldControls[field];
+                    var glyph = control.Column.SelectedIndex == 0 ? "⚠"
+                        : fieldIssues.Any(issue => !issue.IsWarning) ? "✖"
+                        : fieldIssues.Count > 0 ? "⚠" : "✔";
+                    var explanation = glyph switch
+                    {
+                        "✖" => fieldIssues.First(issue => !issue.IsWarning).Message,
+                        "⚠" when control.Column.SelectedIndex == 0 => "Sem coluna vinculada; confira o vínculo.",
+                        "⚠" => fieldIssues.FirstOrDefault()?.Message ?? "Confira o vínculo.",
+                        _ => "Válido em todas as linhas."
+                    };
+                    var sampleRaw = lineIndex < inputLines.Count && SelectedColumn(control.Column) is var col && col >= 0 && col < inputLines[lineIndex].Cells.Count
+                        ? inputLines[lineIndex].Cells[col] : null;
+                    var formatted = SpreadsheetMapper.FormatExample(field, sampleRaw, (SpreadsheetFieldFormat)Math.Max(0, control.Format.SelectedIndex));
+                    var rawText = SpreadsheetMapper.CellText(sampleRaw);
+                    var example = rawText.Length > 0 && formatted != rawText ? $"{rawText} → {formatted}" : formatted;
+                    SetFieldStatus(field, glyph, explanation, example);
                 }
             }
-            var invalid = resolved.Count(x => x.Issues.Count > 0);
-            if (overflow.Count > 0) status.Text = string.Join(" ", overflow.Take(3));
-            create.IsEnabled = resolved.Count > 0 && invalid == 0 && overflow.Count == 0
-                && resolved.Sum(x => x.Copies) <= 2000;
+            loading = true;
+            resultRows.Clear();
+            foreach (var row in newRows) resultRows.Add(row);
+            loading = false;
+            if (remember.IsChecked == true) SaveRememberedMap();
+            var selectedRows = resultRows.Where(x => x.Selected && x.IsValid).ToList();
+            var readyPlates = selectedRows.Sum(x => x.Copies);
+            var ignored = resultRows.Count - selectedRows.Count;
+            var cut = resultRows.Count(x => x.Status.Contains("não cabe", StringComparison.OrdinalIgnoreCase));
+            summary.Text = $"{readyPlates} placas prontas, {ignored} ignoradas, {cut} textos cortados.";
+            create.Content = $"Imprimir {readyPlates} placas ({ignored} ignoradas)";
+            create.IsEnabled = readyPlates is > 0 and <= 2000
+                && !resultRows.Any(row => row.Selected && row.Status.Contains("não cabe", StringComparison.OrdinalIgnoreCase));
+            renderCurrentLine();
         };
 
-        sheets.SelectionChanged += async (_, _) =>
+        void LoadCurrentSheet(int sheetIndex)
         {
-            if (sheets.SelectedIndex >= 0)
-                await LoadData(sheets.SelectedIndex, headerRow.SelectedIndex);
-        };
-        headerRow.SelectionChanged += async (_, _) =>
-        {
-            if (headerRow.SelectedItem is int item)
-                await LoadData(sheets.SelectedIndex >= 0 ? sheets.SelectedIndex : 0, item - 1);
-        };
-        layout.SelectionChanged += (_, _) => RefreshMappings();
-        copies.SelectionChanged += (_, _) => reload();
-        foreach (var pair in mappings.Values)
-        {
-            pair.Column.SelectionChanged += (_, _) => reload();
-            pair.Format.SelectionChanged += (_, _) => reload();
-            pair.Required.Checked += (_, _) => reload();
-            pair.Required.Unchecked += (_, _) => reload();
+            if (data is null || sheetIndex < 0 || sheetIndex >= data.Sheets.Count) return;
+            loading = true;
+            var sheet = data.Sheets[sheetIndex];
+            headers = noHeader.IsChecked == true
+                ? SpreadsheetReader.GenericHeadersFor(sheet.Rows)
+                : SpreadsheetReader.HeadersFor(sheet.Rows, 0);
+            var firstDataRow = noHeader.IsChecked == true ? 0 : 1;
+            inputLines = sheet.Rows.Select((cells, index) => (cells, index))
+                .Where(item => item.index >= firstDataRow && item.cells.Any(value => !string.IsNullOrWhiteSpace(SpreadsheetMapper.CellText(value))))
+                .Select(item => new SpreadsheetLine(item.index + 1, item.cells)).ToList();
+            lineIndex = 0;
+            activeFields = selectedTemplate is null ? [] : PlateRules.FieldsUsed(selectedTemplate).ToList();
+            loading = false;
+            buildFieldControls();
         }
 
+        async Task LoadFile(string selectedPath)
+        {
+            var sameFile = string.Equals(path, selectedPath, StringComparison.OrdinalIgnoreCase);
+            if (sameFile)
+            {
+                retainedMappings.Clear();
+                foreach (var (field, control) in fieldControls)
+                {
+                    var index = SelectedColumn(control.Column);
+                    retainedMappings[field] = index >= 0 && index < headers.Count
+                        ? SpreadsheetMapper.NormalizeHeader(headers[index])
+                        : null;
+                }
+            }
+            else
+            {
+                resultRows.Clear();
+                retainedMappings.Clear();
+            }
+            loading = true;
+            fileName.Text = selectedPath;
+            try
+            {
+                var reader = new SpreadsheetReader();
+                data = await Task.Run(() => Path.GetExtension(selectedPath).Equals(".csv", StringComparison.OrdinalIgnoreCase)
+                    ? reader.ReadCsv(selectedPath, CancellationToken.None, 0)
+                    : reader.Read(selectedPath, CancellationToken.None, 0, 0));
+                path = selectedPath;
+                sheets.ItemsSource = data.Sheets.Select(x => x.Name).ToList();
+                sheetLabel.Visibility = data.Sheets.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                sheets.Visibility = data.Sheets.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+                sheets.SelectedIndex = 0;
+                LoadCurrentSheet(0);
+            }
+            catch (Exception ex)
+            {
+                App.Log(new InvalidOperationException($"Falha ao carregar planilha ({ex.GetType().Name})."));
+                MessageBox.Show(window, ex.Message, "Não foi possível ler a planilha", MessageBoxButton.OK, MessageBoxImage.Warning);
+                data = null;
+                path = "";
+            }
+            finally { loading = false; }
+        }
+
+        chooseFile.Click += async (_, _) =>
+        {
+            var choose = new OpenFileDialog { Title = "Escolher planilha", Filter = "Planilhas|*.xlsx;*.xls;*.csv" };
+            if (choose.ShowDialog(window) == true) await LoadFile(choose.FileName);
+        };
+        reloadFile.Click += async (_, _) => { if (!string.IsNullOrWhiteSpace(path)) await LoadFile(path); };
+        sheets.SelectionChanged += (_, _) => { if (!loading) LoadCurrentSheet(sheets.SelectedIndex); };
+        noHeader.Checked += (_, _) => { if (!loading) LoadCurrentSheet(sheets.SelectedIndex < 0 ? 0 : sheets.SelectedIndex); };
+        noHeader.Unchecked += (_, _) => { if (!loading) LoadCurrentSheet(sheets.SelectedIndex < 0 ? 0 : sheets.SelectedIndex); };
+        layout.SelectionChanged += (_, _) =>
+        {
+            selectedTemplate = layout.SelectedItem as PlateTemplate;
+            activeFields = selectedTemplate is null ? [] : PlateRules.FieldsUsed(selectedTemplate).ToList();
+            if (data is not null) buildFieldControls();
+        };
+        copiesMode.SelectionChanged += (_, _) =>
+        {
+            copiesNumber.Visibility = copiesMode.SelectedIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+            copiesColumn.Visibility = copiesMode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            recompute();
+        };
+        copiesNumber.TextChanged += (_, _) => recompute();
+        copiesColumn.SelectionChanged += (_, _) => recompute();
+        emptyPolicy.SelectionChanged += (_, _) => recompute();
+        remember.Checked += (_, _) =>
+        {
+            if (selectedTemplate is not null) SaveRememberedMap();
+        };
+        forget.Click += (_, _) =>
+        {
+            if (selectedTemplate is null) return;
+            store.DeleteColumnMap(selectedTemplate.Id);
+            remember.IsChecked = false;
+            MessageBox.Show(window, "Mapeamento lembrado removido para este layout.", "Mapeamento", MessageBoxButton.OK, MessageBoxImage.Information);
+        };
+        previousLine.Click += (_, _) => { lineIndex = Math.Max(0, lineIndex - 1); renderCurrentLine(); };
+        nextLine.Click += (_, _) => { lineIndex = Math.Min(inputLines.Count - 1, lineIndex + 1); renderCurrentLine(); };
+        linesGrid.SelectionChanged += (_, _) =>
+        {
+            if (linesGrid.SelectedItem is SpreadsheetGridRow row)
+            {
+                var found = inputLines.ToList().FindIndex(x => x.SourceRow == row.SourceRow);
+                if (found >= 0) { lineIndex = found; renderCurrentLine(); }
+            }
+        };
+        linesGrid.CellEditEnding += (_, _) => Dispatcher.BeginInvoke(new Action(recompute));
         create.Click += (_, _) =>
         {
             try
             {
-                if (layout.SelectedItem is not PlateTemplate template)
-                    throw new InvalidOperationException("Selecione um layout.");
-                var batch = batchService.CreateSpreadsheet(resolved, template, SaleDate.SelectedDate is { } date
+                if (selectedTemplate is null) throw new InvalidOperationException("Selecione um layout.");
+                var selected = resultRows.Where(x => x.Selected && x.IsValid).Select(x =>
+                    new SpreadsheetPlateRow(x.SourceRow, x.Resolved.Values, x.Copies, [])).ToList();
+                if (selected.Count == 0) throw new InvalidOperationException("Selecione ao menos uma linha válida.");
+                if (selected.Sum(x => x.Copies) > 2000) throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+                foreach (var row in resultRows.Where(x => x.Selected && x.IsValid))
+                {
+                    try { customRenderer.Plate(selectedTemplate, new PlateData(row.Resolved.Values)); }
+                    catch (InvalidOperationException ex) when (ex.Message.Contains("não cabe", StringComparison.OrdinalIgnoreCase))
+                    {
+                        row.Selected = false;
+                        row.StatusOverride = "Texto não cabe na fonte mínima; revise o layout ou os dados desta linha.";
+                        var selectedNow = resultRows.Where(x => x.Selected && x.IsValid).ToList();
+                        var remaining = selectedNow.Sum(x => x.Copies);
+                        var cutCount = resultRows.Count(x => x.Status.Contains("não cabe", StringComparison.OrdinalIgnoreCase));
+                        summary.Text = $"{remaining} placas prontas, {resultRows.Count - selectedNow.Count} ignoradas, {cutCount} textos cortados.";
+                        create.Content = $"Imprimir {remaining} placas ({resultRows.Count - selectedNow.Count} ignoradas)";
+                        create.IsEnabled = false;
+                        return;
+                    }
+                }
+                if (remember.IsChecked == true) SaveRememberedMap();
+                var batch = batchService.CreateSpreadsheet(selected, selectedTemplate, SaleDate.SelectedDate is { } date
                     ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today));
                 spreadsheetBatch = batch;
                 basket.Clear();
                 RefreshBatchGrid();
                 InvalidatePreview();
-                Status.Text = $"{batch.ResolvedItems!.Sum(x => x.Copies)} placas resolvidas da planilha.";
+                Status.Text = $"{batch.ResolvedItems!.Sum(x => x.Copies)} placas da planilha adicionadas ao lote.";
                 window.DialogResult = true;
             }
-            catch (Exception ex) { App.Log(ex); MessageBox.Show(this, ex.Message, "Confira o lote", MessageBoxButton.OK, MessageBoxImage.Warning); }
+            catch (Exception ex)
+            {
+                App.Log(ex);
+                MessageBox.Show(window, ex.Message, "Confira as placas", MessageBoxButton.OK, MessageBoxImage.Warning);
+                recompute();
+            }
         };
-        cancel.Click += (_, _) => window.DialogResult = false;
-        window.Closed += (_, _) =>
+        void SaveRememberedMap()
         {
-            data = null;
-            resolved = [];
-        };
-        window.Content = root;
+            if (selectedTemplate is null) return;
+            var pairs = fieldControls.Select(pair =>
+            {
+                var index = SelectedColumn(pair.Value.Column);
+                return index >= 0 && index < headers.Count
+                    ? new LayoutColumnPair(SpreadsheetMapper.NormalizeHeader(headers[index]), pair.Key)
+                    : null;
+            }).Where(x => x is not null).Cast<LayoutColumnPair>().ToList();
+            var mode = copiesMode.SelectedIndex switch { 1 => nameof(SpreadsheetCopiesMode.Fixed), 2 => nameof(SpreadsheetCopiesMode.Column), _ => nameof(SpreadsheetCopiesMode.OneForAll) };
+            var copyIndex = SelectedColumn(copiesColumn);
+            var copyHeader = copyIndex >= 0 && copyIndex < headers.Count ? SpreadsheetMapper.NormalizeHeader(headers[copyIndex]) : null;
+            var value = int.TryParse(copiesNumber.Text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 1;
+            store.SaveColumnMap(new LayoutColumnMap(selectedTemplate.Id, pairs, mode, value, copyHeader,
+                emptyPolicy.SelectedIndex == 1 ? nameof(EmptyFieldPolicy.PrintBlank) : nameof(EmptyFieldPolicy.IgnoreLine)));
+        }
 
-        await LoadData(0, -1);
-        window.ShowDialog();
+        window.Content = root;
+        if (layout.SelectedItem is PlateTemplate initialTemplate)
+        {
+            selectedTemplate = initialTemplate;
+            activeFields = PlateRules.FieldsUsed(initialTemplate).ToList();
+        }
+        var result = window.ShowDialog();
+        if (result == true) PrintClick(this, new RoutedEventArgs());
+    }
+
+    private static string FriendlySpreadsheetField(string field)
+    {
+        if (string.IsNullOrWhiteSpace(field)) return "Texto fixo";
+        return field.ToLowerInvariant() switch
+        {
+            "descricao" => "Nome do produto",
+            "preco" => "Preço",
+            "preco_normal" => "Preço normal",
+            "validade" => "Validade",
+            "inicio" => "Início",
+            "codigo" => "Código",
+            "condicao" => "Condição",
+            "quantidade" => "Quantidade",
+            "subdescricao" => "Subdescrição",
+            "familia" => "Família",
+            "descricao_familia" => "Descrição da família",
+            "inicio_curto" => "Início (curto)",
+            "validade_curta" => "Validade (curta)",
+            _ => field
+        };
     }
     private void InvalidatePreview() { currentBatch = null; DocumentPreview.Document = null; }
     private void GenerateClick(object sender, RoutedEventArgs e) => Run(() =>

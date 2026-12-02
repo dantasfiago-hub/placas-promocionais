@@ -42,13 +42,21 @@ Build automatizado não comprova comportamento do driver ou saída física. Exec
 38. No editor de layouts, alternar entre Propriedades e Camadas; confirmar que Ajustar funciona ao abrir layouts e que Excluir fica separado das ações de salvar/exportar.
 39. Abrir o aplicativo em Produtos e confirmar que a aba está ativa e que Cadastrar produto abre o cadastro. Redimensionar a janela entre 640 e 1280 px e conferir navegação, filtros, ações, editor, lote, prévia, histórico, importações e imagens; controles devem se reorganizar ou oferecer rolagem sem ficarem inacessíveis.
 
-40. Em Criação em massa por planilha, abrir um `.xlsx`, `.xls` ou CSV simples. Se houver várias abas, selecionar uma; escolher a linha de cabeçalho e conferir as primeiras linhas.
-41. Escolher um layout e confirmar as sugestões automático das colunas. Para todos os campos usados no texto, selecionar coluna, formato, obrigatoriedade e cópias quando houver.
-42. Incluir uma linha com campo obrigatório vazio, número/data inválido e mais de 500 cópias. Confirmar que ela fica destacada fora do lote e que Gerar lote fica bloqueado.
-43. Corrigir a planilha original e recarregar. Confirmar que apenas linhas válidas entram no lote e que o limite total é 2.000 placas.
-44. Inserir texto que não cabe na fonte mínima, em elemento simples e em elemento com TextStyles. Confirmar que a linha fica inválida na conferência e a geração/impressão fica bloqueada.
-45. Gerar prévia e imprimir; conferir que a impressão usa os valores já resolvidos e não recria produtos no catálogo.
-46. Gerar uma entrada no histórico por planilha, fechar o app, reabrir e carregar essa entrada. Confirmar reimpressão sem o arquivo original e ausência do nome/caminho da planilha e das colunas não mapeadas no JSON/histórico.
-47. Confirmar que os testes de não persistência não alteram as linhas das tabelas items, imports, import_items, product_details, families, group_descriptions, product_images e family_images.
+40. Em **Criação em massa por planilha**, redimensionar a janela e confirmar que o lado esquerdo não fica cortado. Conferir que a prévia permanece visível, a lista de campos rola e a tabela ocupa a área inferior.
+41. Abrir um `.xlsx` com mais de uma aba e conferir o seletor de aba; repetir com uma só aba e confirmar que o seletor fica oculto. Testar também `.xls` e CSV simples.
+42. Confirmar que não há reconhecimento/seleção automática de linhas pelo conteúdo: testar o controle **A primeira linha não é cabeçalho** e verificar que a primeira linha passa a ser dado, com nomes genéricos de coluna.
+43. Selecionar um layout. Confirmar que a lista mostra somente seus campos usados, rótulos amigáveis e sugestões corrigíveis. Trocar a coluna de um campo e confirmar atualização da prévia, exemplos formatados, estados e tabela.
+44. Navegar com ◀/▶ e clicar em um texto da placa. Confirmar que muda a linha atual ou que o seletor de coluna do campo clicado recebe foco. Percorrer os controles com Tab e teclado.
+45. Conferir detecção e formatação de valores: `1.234,50`, `R$ 9,90`, número Excel, serial OADate e data `dd/MM/yyyy`. Testar formato ambíguo (por exemplo `1.234`) e alterá-lo em **formato…**. Verificar que código numérico alerta sobre zeros à esquerda perdidos sem inventá-los.
+46. Testar os estados de campo sem coluna, válido e inválido; confirmar que a explicação aparece como texto/tooltip, não apenas por cor. Testar campo obrigatório vazio com as duas políticas: **ignorar linha** e **imprimir campos em branco**.
+47. Testar cópias 1 para todas, N para todas e por coluna, incluindo valores 0, 501 e texto inválido. Confirmar o limite de 1–500 por placa e o máximo de 2.000 placas por lote.
+48. Conferir tabela de linhas com caixas de seleção, campos resolvidos e status legível. Linhas inválidas devem começar desmarcadas e permanecer visíveis; clicar em uma linha deve levar a prévia correspondente.
+49. Usar uma descrição que exceda a fonte mínima, incluindo um elemento com TextStyles. Confirmar o motivo na tabela, a contagem de textos cortados e que essa linha não pode ser selecionada/impressa. As demais linhas válidas e selecionadas podem seguir.
+50. Corrigir valores no arquivo original e clicar em **Recarregar**. Confirmar que os vínculos manuais e seleções por posição são mantidos quando possível e que a tela não altera o arquivo.
+51. Marcar **Lembrar para este layout**, fechar e abrir outra planilha com cabeçalhos equivalentes (acentos/caixa/pontuação diferentes). Confirmar que vínculos e opções de cópias/campo vazio são reaplicados; deixar a caixa desmarcada em outro layout.
+52. Clicar em **Esquecer mapeamento deste layout**, reabrir a planilha e confirmar que a preferência não é aplicada. Excluir o layout e confirmar que sua preferência também foi removida.
+53. Gerar um lote com linhas válidas, abrir prévia e imprimir/PDF. Confirmar que os valores resolvidos são usados e que produtos não são criados no catálogo.
+54. Consultar o histórico, fechar o app, reabrir e carregar a entrada da planilha sem o arquivo original. Confirmar reimpressão e que o histórico não contém nome/caminho/aba da planilha nem células não mapeadas.
+55. Inspecionar o SQLite após os testes: `layout_column_maps` pode conter apenas layout, pares nome de coluna normalizado → campo e opções permitidas. Confirmar que não há dados de células, caminho/nome de arquivo, aba ou contagem de linhas nessa tabela. Verificar que `user_version` permaneceu compatível e que bancos antigos abrem.
 
 Registrar versão do Windows, modelo/driver da impressora, papel, resultado e eventuais ajustes necessários.

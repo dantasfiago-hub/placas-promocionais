@@ -320,6 +320,11 @@ public static class PlateRules
     public static IReadOnlySet<string> AllowedFields(PlateTemplate template) =>
         new HashSet<string>(Tokens.Concat(template.CustomFields ?? []).Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase);
+    public static IReadOnlyList<string> FieldsUsed(PlateTemplate template) =>
+        template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape))
+            .SelectMany(x => Regex.Matches(x.Text ?? "", @"\{([^{}]+)\}")
+                .Select(match => match.Groups[1].Value.Trim()))
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
     public static void ValidateTemplate(PlateTemplate template)
     {
         if (template.SchemaVersion != 1 || string.IsNullOrWhiteSpace(template.Name))

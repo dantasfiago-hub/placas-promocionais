@@ -143,6 +143,19 @@ public sealed class SpreadsheetReader
     public static IReadOnlyList<object?[]> ReadCsvRowsForTest(string csv) =>
         csv.Split('\n').Select(ParseCsvLine).ToList();
 
+    public static IReadOnlyList<string> HeadersFor(IReadOnlyList<object?[]> rows, int headerRowIndex)
+    {
+        var columnCount = rows.Count == 0 ? 0 : rows.Max(row => row.Length);
+        var header = headerRowIndex >= 0 && headerRowIndex < rows.Count ? rows[headerRowIndex] : [];
+        return CreateHeaders(header, columnCount);
+    }
+
+    public static IReadOnlyList<string> GenericHeadersFor(IReadOnlyList<object?[]> rows)
+    {
+        var columnCount = rows.Count == 0 ? 0 : rows.Max(row => row.Length);
+        return CreateHeaders([], columnCount);
+    }
+
     private static List<string> CreateHeaders(IReadOnlyList<object?> row, int columnCount)
     {
         var headers = new string[columnCount];

@@ -15,9 +15,9 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 
 ### Criação em massa por planilha
 
-Em **Lote e impressão**, clique em **Criação em massa…**. Escolha um `.xlsx`, `.xls` ou CSV simples, selecione a aba quando houver mais de uma e confirme a linha de cabeçalho. O app mostra as primeiras linhas, sugere o vínculo das colunas aos campos do layout e permite formato, obrigatoriedade e coluna de cópias.
+Em **Lote e impressão**, clique em **Criação em massa…**. Escolha um `.xlsx`, `.xls` ou CSV simples, selecione a aba quando houver mais de uma e indique se a primeira linha é cabeçalho. A prévia da placa acompanha a linha atual; use as setas para navegar. À direita, confira e corrija as sugestões em **O que vai em cada campo**. Só são exibidos os campos usados pelo layout. A tabela abaixo mantém as linhas inválidas visíveis, com o motivo, mas elas não entram no lote.
 
-Linhas com campo obrigatório vazio, número/data inválido, cópias fora de 1–500 ou texto que não cabe na fonte mínima são destacadas e excluídas da geração. Corrija a planilha e recarregue o arquivo; a tela não grava alterações no arquivo nem edita a planilha.
+O formato é detectado quando possível; use **formato…** para alterá-lo ou resolver uma ambiguidade. Configure cópias (1 para todas, N para todas ou uma coluna) e a regra de campos vazios. Cada campo pode ser marcado como obrigatório; preço vem obrigatório quando usado pelo layout. Cópias aceitam 1–500 por placa e o lote tem limite de 2.000 placas. Linhas com campo obrigatório vazio, número/data inválido, cópias fora do limite ou texto que não cabe na fonte mínima ficam fora da impressão. Corrija a planilha e clique em **Recarregar**; o aplicativo não edita o arquivo.
 
 Para PDF, selecione **Microsoft Print to PDF** no diálogo do Windows. A aplicação não necessita de Excel, VR Master instalado ou conexão com o banco do ERP.
 
@@ -54,8 +54,9 @@ O modelo inicial mede **95 × 135 mm**, permitindo quatro placas em A4 com marge
 - Reimportação do mesmo conteúdo é ignorada pelo hash SHA-256. Uma nova exportação atualiza condições de mesma identidade. Registros ausentes na nova exportação não são apagados automaticamente; não se deve interpretar ausência como cancelamento.
 - A validade é checada na data de venda informada, inclusive em reimpressões.
 - Histórico preserva os dados e o layout usados. Alterar um modelo não altera o histórico.
-- A criação em massa lê a planilha somente em memória. Linhas não mapeadas, nome/caminho do arquivo e linhas descartadas não são persistidos no SQLite ou em histórico/log.
+- A criação em massa lê a planilha somente em memória. Valores de células, caminho/nome do arquivo, aba e contagem de linhas não são guardados nas tabelas do aplicativo. Linhas descartadas também não são gravadas no histórico.
 - Entradas de planilha no histórico guardam apenas o snapshot do layout e os valores já resolvidos dos campos mapeados. Elas podem ser reimpressas sem recriar produtos ou reler o arquivo.
+- **Lembrar para este layout** é opcional e vem desmarcado. Quando ativado, persiste somente nomes de colunas normalizados ligados aos campos do layout e as opções de cópias/campo vazio; não guarda células nem identificação da planilha. O botão **Esquecer mapeamento deste layout** remove essa preferência. Excluir o layout também apaga o mapeamento lembrado.
 - “Enviado à fila” não comprova impressão física. Confirme o papel na impressora.
 - Texto que não cabe na fonte mínima bloqueia a geração para evitar corte silencioso.
 
