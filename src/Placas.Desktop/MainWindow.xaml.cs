@@ -1604,11 +1604,11 @@ public partial class MainWindow : MetroWindow
         DockPanel.SetDock(previewTitle, Dock.Top);
         previewPanel.Children.Add(previewTitle);
         var zoomRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
-        var zoomOut = new Button { Content = "−", ToolTip = "Diminuir zoom", Margin = new Thickness(0, 0, 4, 0) };
-        var zoomSlider = new Slider { Minimum = 50, Maximum = 200, Value = 100, Width = 140, TickFrequency = 10, IsSnapToTickEnabled = false, VerticalAlignment = VerticalAlignment.Center };
-        var zoomText = new TextBlock { Text = "100%", Width = 48, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var zoomIn = new Button { Content = "+", ToolTip = "Aumentar zoom", Margin = new Thickness(4, 0, 4, 0) };
-        var zoomFit = new Button { Content = "Ajustar", ToolTip = "Restaurar o zoom padrão" };
+        var zoomOut = new Button { Content = "−", Width = 28, Padding = new Thickness(2), ToolTip = "Diminuir zoom", Margin = new Thickness(0, 0, 4, 0) };
+        var zoomSlider = new Slider { Minimum = 50, Maximum = 200, Value = 100, Width = 100, TickFrequency = 10, IsSnapToTickEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        var zoomText = new TextBlock { Text = "100%", Width = 42, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var zoomIn = new Button { Content = "+", Width = 28, Padding = new Thickness(2), ToolTip = "Aumentar zoom", Margin = new Thickness(4, 0, 4, 0) };
+        var zoomFit = new Button { Content = "Ajustar", Width = 58, Padding = new Thickness(3), ToolTip = "Restaurar o zoom padrão" };
         zoomRow.Children.Add(new TextBlock { Text = "Zoom:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         zoomRow.Children.Add(zoomOut);
         zoomRow.Children.Add(zoomSlider);
@@ -1635,7 +1635,6 @@ public partial class MainWindow : MetroWindow
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        previewPanel.Children.Add(previewScroll);
         Action updatePreviewViewport = () => { };
         previewPanel.SizeChanged += (_, _) => updatePreviewViewport();
         zoomSlider.ValueChanged += (_, _) =>
@@ -1653,6 +1652,7 @@ public partial class MainWindow : MetroWindow
         navigation.Children.Add(previousLine); navigation.Children.Add(lineLabel); navigation.Children.Add(nextLine);
         DockPanel.SetDock(navigation, Dock.Bottom);
         previewPanel.Children.Add(navigation);
+        previewPanel.Children.Add(previewScroll);
         Grid.SetRow(previewPanel, 0); Grid.SetColumn(previewPanel, 0);
         content.Children.Add(previewPanel);
 
@@ -1824,7 +1824,7 @@ public partial class MainWindow : MetroWindow
             var availableHeight = Math.Max(0, previewPanel.ActualHeight - previewTitle.ActualHeight - zoomRow.ActualHeight - navigation.ActualHeight - 32);
             var plateWidth = PlateRenderer.Dip(selectedTemplate.WidthMm);
             var plateHeight = PlateRenderer.Dip(selectedTemplate.HeightMm);
-            var fitScale = Math.Min(availableWidth / plateWidth, availableHeight / plateHeight) * .8;
+            var fitScale = Math.Min(availableWidth / plateWidth, availableHeight / (plateHeight / 2)) * .9;
             if (fitScale <= 0) return;
             var zoomScale = fitScale * zoomSlider.Value / 100;
             var viewportWidth = plateWidth * fitScale;
