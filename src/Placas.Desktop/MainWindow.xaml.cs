@@ -1603,28 +1603,49 @@ public partial class MainWindow : MetroWindow
         var previewTitle = new TextBlock { Text = "Prévia da placa", FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 6) };
         DockPanel.SetDock(previewTitle, Dock.Top);
         previewPanel.Children.Add(previewTitle);
-        var previewViewport = new Grid
-        {
-            ClipToBounds = true,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var previewViewbox = new Viewbox { Stretch = Stretch.UniformToFill, Child = new Grid() };
-        previewViewport.Children.Add(previewViewbox);
+        var zoomRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+        var zoomOut = new Button { Content = "−", ToolTip = "Diminuir zoom", Margin = new Thickness(0, 0, 4, 0) };
+        var zoomSlider = new Slider { Minimum = 50, Maximum = 200, Value = 100, Width = 140, TickFrequency = 10, IsSnapToTickEnabled = false, VerticalAlignment = VerticalAlignment.Center };
+        var zoomText = new TextBlock { Text = "100%", Width = 48, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        var zoomIn = new Button { Content = "+", ToolTip = "Aumentar zoom", Margin = new Thickness(4, 0, 4, 0) };
+        var zoomFit = new Button { Content = "Ajustar", ToolTip = "Restaurar o zoom padrão" };
+        zoomRow.Children.Add(new TextBlock { Text = "Zoom:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
+        zoomRow.Children.Add(zoomOut);
+        zoomRow.Children.Add(zoomSlider);
+        zoomRow.Children.Add(zoomText);
+        zoomRow.Children.Add(zoomIn);
+        zoomRow.Children.Add(zoomFit);
+        DockPanel.SetDock(zoomRow, Dock.Top);
+        previewPanel.Children.Add(zoomRow);
+        var previewViewbox = new Viewbox { Stretch = Stretch.Uniform, Child = new Grid() };
         var previewHost = new Border
         {
             BorderThickness = new Thickness(1),
             BorderBrush = (Brush)FindResource("BorderBrush"),
             Background = (Brush)FindResource("SurfaceBrush"),
-            Padding = new Thickness(12),
-            ClipToBounds = true,
-            Child = previewViewport
+            Child = previewViewbox
         };
         var previewCanvasHost = (Grid)previewViewbox.Child;
-        var previewScroll = new ScrollViewer { Content = previewHost, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        var previewScroll = new ScrollViewer
+        {
+            Content = previewHost,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            CanContentScroll = false,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
         previewPanel.Children.Add(previewScroll);
         Action updatePreviewViewport = () => { };
-        previewScroll.SizeChanged += (_, _) => updatePreviewViewport();
+        previewPanel.SizeChanged += (_, _) => updatePreviewViewport();
+        zoomSlider.ValueChanged += (_, _) =>
+        {
+            zoomText.Text = $"{zoomSlider.Value:0}%";
+            updatePreviewViewport();
+        };
+        zoomOut.Click += (_, _) => zoomSlider.Value = Math.Max(zoomSlider.Minimum, zoomSlider.Value - 10);
+        zoomIn.Click += (_, _) => zoomSlider.Value = Math.Min(zoomSlider.Maximum, zoomSlider.Value + 10);
+        zoomFit.Click += (_, _) => zoomSlider.Value = 100;
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
         var previousLine = new Button { Content = "◀", ToolTip = "Linha anterior" };
         var nextLine = new Button { Content = "▶", ToolTip = "Próxima linha" };
@@ -1798,17 +1819,22 @@ public partial class MainWindow : MetroWindow
 
         updatePreviewViewport = () =>
         {
-            if (selectedTemplate is null || previewScroll.ActualWidth <= 0 || previewScroll.ActualHeight <= 0) return;
-            var availableWidth = Math.Max(0, previewScroll.ActualWidth - 28);
-            var availableHeight = Math.Max(0, previewScroll.ActualHeight - 28);
+            if (selectedTemplate is null || previewPanel.ActualWidth <= 0 || previewPanel.ActualHeight <= 0) return;
+            var availableWidth = Math.Max(0, previewPanel.ActualWidth - 24);
+            var availableHeight = Math.Max(0, previewPanel.ActualHeight - previewTitle.ActualHeight - zoomRow.ActualHeight - navigation.ActualHeight - 32);
             var plateWidth = PlateRenderer.Dip(selectedTemplate.WidthMm);
             var plateHeight = PlateRenderer.Dip(selectedTemplate.HeightMm);
             var fitScale = Math.Min(availableWidth / plateWidth, availableHeight / plateHeight) * .8;
             if (fitScale <= 0) return;
-            previewHost.Width = previewScroll.ActualWidth;
-            previewHost.Height = previewScroll.ActualHeight;
-            previewViewport.Width = plateWidth * fitScale;
-            previewViewport.Height = plateHeight * fitScale / 2;
+            var zoomScale = fitScale * zoomSlider.Value / 100;
+            var viewportWidth = plateWidth * fitScale;
+            var viewportHeight = plateHeight * fitScale / 2;
+            previewViewbox.Width = plateWidth * zoomScale;
+            previewViewbox.Height = plateHeight * zoomScale;
+            previewHost.Width = previewViewbox.Width + previewHost.BorderThickness.Left + previewHost.BorderThickness.Right;
+            previewHost.Height = previewViewbox.Height + previewHost.BorderThickness.Top + previewHost.BorderThickness.Bottom;
+            previewScroll.Width = viewportWidth + SystemParameters.VerticalScrollBarWidth + 2;
+            previewScroll.Height = viewportHeight + SystemParameters.HorizontalScrollBarHeight + 2;
         };
 
         renderCurrentLine = () =>
