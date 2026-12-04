@@ -36,16 +36,16 @@ public sealed class PlateRenderer
         return imageCache[key] = image;
     }
 
-    private Border? ImageElement(PlateElement element, PriceItem item, bool placeholders)
+    private Border? ImageElement(PlateElement element, string? productImageId, string? familyImageId, bool placeholders)
     {
         var source = element.ImageId;
         var fixedImage = !ImageSources.IsDynamic(source);
         var id = source switch
         {
-            ImageSources.Family => item.FamilyImageId,
-            ImageSources.ProductOrFamily => string.IsNullOrWhiteSpace(item.ImageId) ? item.FamilyImageId : item.ImageId,
+            ImageSources.Family => familyImageId,
+            ImageSources.ProductOrFamily => string.IsNullOrWhiteSpace(productImageId) ? familyImageId : productImageId,
             _ when fixedImage => source,
-            _ => item.ImageId
+            _ => productImageId
         };
         var decodeWidth = Math.Clamp((int)Math.Ceiling(element.Width / 25.4 * 300), 64, ImageTools.MaxSide);
         var bitmap = string.IsNullOrWhiteSpace(id) ? null : LoadImage(id, decodeWidth);
@@ -180,14 +180,14 @@ public sealed class PlateRenderer
 
     public Border? Element(PlateElement element, PriceItem item, bool placeholders = false)
     {
-        if (element.IsImage) return ImageElement(element, item, placeholders);
+        if (element.IsImage) return ImageElement(element, item.ImageId, item.FamilyImageId, placeholders);
         if (!string.IsNullOrEmpty(element.Shape)) return ShapeElement(element);
         return Element(element, PlateData.Catalog(item), placeholders);
     }
 
     public Border? Element(PlateElement element, PlateData data, bool placeholders = false)
     {
-        if (element.IsImage) return null;
+        if (element.IsImage) return ImageElement(element, data.ImageId, data.FamilyImageId, placeholders);
         if (!string.IsNullOrEmpty(element.Shape)) return ShapeElement(element);
         var resolved = PlateRules.Resolve(element.Text, data);
         if (string.IsNullOrWhiteSpace(resolved) && element.Text.Contains('{'))

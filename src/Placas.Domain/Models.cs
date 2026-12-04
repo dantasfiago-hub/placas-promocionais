@@ -62,7 +62,15 @@ public sealed class PlateData
 {
     private readonly IReadOnlyDictionary<string, string> values;
 
-    public PlateData(IReadOnlyDictionary<string, string> values) => this.values = values;
+    public PlateData(IReadOnlyDictionary<string, string> values, string? imageId = null, string? familyImageId = null)
+    {
+        this.values = values;
+        ImageId = imageId;
+        FamilyImageId = familyImageId;
+    }
+
+    public string? ImageId { get; }
+    public string? FamilyImageId { get; }
 
     public string Get(string field) =>
         values.TryGetValue(field, out var value) ? value : "";
@@ -94,7 +102,7 @@ public sealed class PlateData
             ["descricao_familia"] = item.FamilyDescription ?? "",
             ["inicio_curto"] = item.Start?.ToString("dd/MM") ?? "",
             ["validade_curta"] = item.End?.ToString("dd/MM") ?? ""
-        });
+        }, item.ImageId, item.FamilyImageId);
     }
 }
 

@@ -1,6 +1,10 @@
 using Placas.Application;
 using Placas.Domain;
 using Placas.Infrastructure;
+using Placas.Rendering;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using Xunit;
 
 namespace Placas.Tests;
@@ -724,6 +728,57 @@ public class CoreTests
         var batch = new BatchService().Create([new(Item(), 1)], template, Date);
         var copy = batch.Template.Elements[^1];
         Assert.True(copy.IsImage); Assert.Equal("abc", copy.ImageId);
+    }
+
+    [Fact] public void DocumentRendersFixedAndCatalogImages()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { VerifyDocumentRendersFixedAndCatalogImages(); }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    private static void VerifyDocumentRendersFixedAndCatalogImages()
+    {
+        var imageBytes = CreateTestImage();
+        var loadedImages = new List<string>();
+        var renderer = new PlateRenderer
+        {
+            ImageLoader = id => { loadedImages.Add(id); return imageBytes; }
+        };
+        var template = PlateTemplate.Default();
+        template.Elements.Add(new() { IsImage = true, ImageId = "layout-image", Width = 20, Height = 20 });
+        template.Elements.Add(new() { IsImage = true, ImageId = ImageSources.Product, Width = 20, Height = 20 });
+        template.Elements.Add(new() { IsImage = true, ImageId = ImageSources.Family, Width = 20, Height = 20 });
+        var item = Item() with { ImageId = "product-image", FamilyImageId = "family-image" };
+        var batch = new BatchService().Create([new(item, 1)], template, Date);
+
+        var document = renderer.Document(batch, 210, 297, 0, 0, false);
+        var page = Assert.IsType<System.Windows.Documents.FixedPage>(document.Pages[0].Child);
+        var plate = Assert.IsType<Canvas>(page.Children[0]);
+        var imageCount = plate.Children.OfType<Border>().Count(x => x.Child is System.Windows.Controls.Image);
+
+        Assert.Equal(3, imageCount);
+        Assert.Contains("layout-image", loadedImages);
+        Assert.Contains("product-image", loadedImages);
+        Assert.Contains("family-image", loadedImages);
+    }
+
+    private static byte[] CreateTestImage()
+    {
+        var bitmap = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[] { 0, 0, 0, 255 }, 4);
+        bitmap.Freeze();
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(bitmap));
+        using var stream = new MemoryStream();
+        encoder.Save(stream);
+        return stream.ToArray();
     }
 
     [Fact] public void ImageElementDoesNotSatisfyConditionFieldRequirement()
