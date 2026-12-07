@@ -2265,8 +2265,7 @@ public partial class MainWindow : MetroWindow
         var batch = BuildCurrentBatch(); var paper = Paper();
         var document = renderer.Document(batch, paper.Width, paper.Height, paper.Margins, paper.Gap, CutMarks.IsChecked == true);
         currentBatch = batch; DocumentPreview.Document = document;
-        store.SaveHistory(batch, "Prévia gerada", $"{batch.Items.Sum(x => x.Copies)} placas; {document.Pages.Count} páginas");
-        RefreshHistory(); Status.Text = "Prévia gerada. A impressão usa o layout e os dados atuais do lote.";
+        Status.Text = "Prévia gerada. A impressão usa o layout e os dados atuais do lote.";
     });
     private void PrintClick(object sender, RoutedEventArgs e) => Run(() =>
     {

@@ -53,7 +53,7 @@ O modelo inicial mede **95 × 135 mm**, permitindo quatro placas em A4 com marge
 - O preço “de” vem de `Preço Normal`, nunca é inferido do catálogo.
 - Reimportação do mesmo conteúdo é ignorada pelo hash SHA-256. Uma nova exportação atualiza condições de mesma identidade. Registros ausentes na nova exportação não são apagados automaticamente; não se deve interpretar ausência como cancelamento.
 - A validade é checada na data de venda informada, inclusive em reimpressões.
-- Histórico preserva os dados e o layout usados. Alterar um modelo não altera o histórico.
+- O histórico registra os envios à impressora e preserva os dados e o layout usados. Gerar prévias não cria entradas; as atualizações de estado de um mesmo envio ficam na mesma entrada. Alterar um modelo não altera o histórico.
 - A criação em massa lê a planilha somente em memória. Valores de células, caminho/nome do arquivo, aba e contagem de linhas não são guardados nas tabelas do aplicativo. Linhas descartadas também não são gravadas no histórico.
 - Entradas de planilha no histórico guardam apenas o snapshot do layout e os valores já resolvidos dos campos mapeados. Elas podem ser reimpressas sem recriar produtos ou reler o arquivo.
 - **Lembrar para este layout** é opcional e vem desmarcado. Quando ativado, persiste somente nomes de colunas normalizados ligados aos campos do layout e as opções de cópias/campo vazio; não guarda células nem identificação da planilha. O botão **Esquecer mapeamento deste layout** remove essa preferência. Excluir o layout também apaga o mapeamento lembrado.
