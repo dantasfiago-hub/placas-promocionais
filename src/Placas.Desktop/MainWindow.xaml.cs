@@ -98,7 +98,28 @@ public sealed class BatchRow(PriceItem item, int copies)
     public int Copies { get; set; } = copies;
     public string Description => Item.Description;
 }
-public sealed record BatchDisplayRow(string Description, int Copies, int Index, PriceItem? Item = null);
+public sealed class BatchDisplayRow(
+    string description, int copies, int index, PriceItem? item = null, Action<int>? copiesChanged = null) : INotifyPropertyChanged
+{
+    private int copies = copies;
+    public string Description { get; } = description;
+    public int Copies
+    {
+        get => copies;
+        set
+        {
+            if (value == copies) return;
+            if (value is < 1 or > 500)
+                throw new InvalidOperationException("Use de 1 a 500 cópias por placa.");
+            copiesChanged?.Invoke(value);
+            copies = value;
+            PropertyChanged?.Invoke(this, new(nameof(Copies)));
+        }
+    }
+    public int Index { get; } = index;
+    public PriceItem? Item { get; } = item;
+    public event PropertyChangedEventHandler? PropertyChanged;
+}
 public sealed class SpreadsheetGridRow(SpreadsheetResolvedLine resolved) : INotifyPropertyChanged
 {
     private bool selected = resolved.Selected;
@@ -211,15 +232,45 @@ public partial class MainWindow : MetroWindow
                         ? desc
                         : values.FirstOrDefault(x => x.Value.Length > 0).Value;
                 spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
-                    resolved[i].Copies, i));
+                    resolved[i].Copies, i, copiesChanged: copies => UpdateBatchCopies(i, copies)));
             }
         }
         else
         {
             for (var i = 0; i < basket.Count; i++)
-                spreadsheetRows.Add(new BatchDisplayRow(basket[i].Item.Description, basket[i].Copies, i, basket[i].Item));
+                spreadsheetRows.Add(new BatchDisplayRow(basket[i].Item.Description, basket[i].Copies, i, basket[i].Item,
+                    copies => UpdateBatchCopies(i, copies)));
         }
         UpdateBatchCount();
+    }
+
+    private void UpdateBatchCopies(int index, int copies)
+    {
+        if (spreadsheetBatch?.ResolvedItems is { } resolved)
+        {
+            var updated = resolved.ToList();
+            if (index < 0 || index >= updated.Count) throw new InvalidOperationException("A placa do lote não está mais disponível.");
+            updated[index] = updated[index] with { Copies = copies };
+            if (updated.Sum(x => x.Copies) > 2000)
+                throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+            spreadsheetBatch = spreadsheetBatch with { ResolvedItems = updated };
+        }
+        else
+        {
+            if (index < 0 || index >= basket.Count) throw new InvalidOperationException("A placa do lote não está mais disponível.");
+            if (basket.Sum(x => x.Copies) - basket[index].Copies + copies > 2000)
+                throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+            basket[index].Copies = copies;
+        }
+
+        UpdateBatchCount();
+        InvalidatePreview();
+        Status.Text = "Quantidade da placa atualizada.";
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+        {
+            foreach (var row in BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Where(x => x.Index == index).ToList())
+                BatchGrid.SelectedItems.Remove(row);
+        }));
     }
 
     private void BatchCountClick(object sender, RoutedEventArgs e) => Tabs.SelectedIndex = 2;
