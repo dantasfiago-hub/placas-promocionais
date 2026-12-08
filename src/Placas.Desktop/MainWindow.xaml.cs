@@ -1535,13 +1535,24 @@ public partial class MainWindow : MetroWindow
     private PrintBatch BuildBatch()
     {
         BatchGrid.CommitEdit(DataGridEditingUnit.Cell, true); BatchGrid.CommitEdit(DataGridEditingUnit.Row, true);
-        if (HasValidationError(BatchGrid)) throw new InvalidOperationException("Corrija as quantidades do lote.");
+        if (basket.Any(x => x.Copies is < 1 or > 500))
+            throw new InvalidOperationException("Use de 1 a 500 cópias por placa.");
+        if (basket.Sum(x => x.Copies) > 2000)
+            throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
         var template = BatchTemplateBox.SelectedItem as PlateTemplate ?? throw new InvalidOperationException("Salve e selecione um layout.");
         var date = SaleDate.SelectedDate ?? throw new InvalidOperationException("Escolha a data de venda.");
         return batchService.Create(basket.Select(x => new PrintItem(x.Item, x.Copies)), template, DateOnly.FromDateTime(date));
     }
     private PrintBatch BuildCurrentBatch()
     {
+        BatchGrid.CommitEdit(DataGridEditingUnit.Cell, true); BatchGrid.CommitEdit(DataGridEditingUnit.Row, true);
+        if (spreadsheetBatch?.ResolvedItems is { } resolved)
+        {
+            if (resolved.Any(x => x.Copies is < 1 or > 500))
+                throw new InvalidOperationException("Use de 1 a 500 cópias por placa.");
+            if (resolved.Sum(x => x.Copies) > 2000)
+                throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+        }
         var batch = spreadsheetBatch ?? BuildBatch();
         foreach (var element in batch.Template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
         {
