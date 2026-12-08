@@ -225,21 +225,25 @@ public partial class MainWindow : MetroWindow
         {
             for (var i = 0; i < resolved.Count; i++)
             {
-                var values = resolved[i].Values;
+                var rowIndex = i;
+                var values = resolved[rowIndex].Values;
                 var description = values.TryGetValue("descricao", out var desc) && !string.IsNullOrWhiteSpace(desc)
                     ? desc
                     : values.TryGetValue("description", out desc) && !string.IsNullOrWhiteSpace(desc)
                         ? desc
                         : values.FirstOrDefault(x => x.Value.Length > 0).Value;
                 spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
-                    resolved[i].Copies, i, copiesChanged: copies => UpdateBatchCopies(i, copies)));
+                    resolved[rowIndex].Copies, rowIndex, copiesChanged: copies => UpdateBatchCopies(rowIndex, copies)));
             }
         }
         else
         {
             for (var i = 0; i < basket.Count; i++)
-                spreadsheetRows.Add(new BatchDisplayRow(basket[i].Item.Description, basket[i].Copies, i, basket[i].Item,
-                    copies => UpdateBatchCopies(i, copies)));
+            {
+                var rowIndex = i;
+                spreadsheetRows.Add(new BatchDisplayRow(basket[rowIndex].Item.Description, basket[rowIndex].Copies, rowIndex, basket[rowIndex].Item,
+                    copies => UpdateBatchCopies(rowIndex, copies)));
+            }
         }
         UpdateBatchCount();
     }
