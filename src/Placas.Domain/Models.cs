@@ -382,10 +382,6 @@ public static class PlateRules
     public static void ValidateItem(PriceItem item, DateOnly saleDate, PlateTemplate template)
     {
         if (item.Price <= 0) throw new InvalidOperationException($"{item.DisplayCode}: preço ausente ou zerado.");
-        if (item.Start > saleDate || item.End < saleDate)
-            throw new InvalidOperationException($"{item.DisplayCode}: condição fora da validade em {saleDate:dd/MM/yyyy}.");
-        if (item.Source == SourceKind.Promotion && item.Rule == QuantityRule.Pending)
-            throw new InvalidOperationException($"{item.DisplayCode}: confirme a regra da promoção antes de imprimir.");
         if (template.Elements.Any(x => !x.IsImage && string.IsNullOrEmpty(x.Shape) && x.Text.Contains("{preco_normal}")) &&
             (item.NormalPrice is null || item.NormalPrice <= item.Price))
             throw new InvalidOperationException($"{item.DisplayCode}: preço normal ausente ou menor/igual ao promocional.");

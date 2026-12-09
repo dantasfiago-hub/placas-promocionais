@@ -32,13 +32,11 @@ public sealed class ProductRow(PriceItem item) : INotifyPropertyChanged
     public bool IsExpired => Item.End is { } end && end < DateOnly.FromDateTime(DateTime.Today);
     public bool IsFuture => Item.Start is { } start && start > DateOnly.FromDateTime(DateTime.Today);
     public string Level => IsExpired ? "expired"
-        : Item.Rule == QuantityRule.Pending ? "attention"
         : Item.Price <= 0 ? "zero"
         : IsFuture ? "future" : "ok";
     public string Situation => Level switch
     {
         "expired" => "Vencida",
-        "attention" => "Confirmar regra",
         "zero" => "Preço zerado",
         "future" => "Futura",
         _ => Item.Source == SourceKind.Catalog ? "" : "Vigente"
@@ -53,7 +51,8 @@ public sealed class ProductRow(PriceItem item) : INotifyPropertyChanged
             {
                 QuantityRule.BundleTotal => $"{quantity} un. pelo total",
                 QuantityRule.UnitPrice => $"{quantity} un. • preço por unidade",
-                _ => $"{quantity} un. • a confirmar"
+                QuantityRule.Pending => $"{quantity} un. • preço por unidade",
+                _ => $"{quantity} un. • preço por unidade"
             };
         }
     }
@@ -514,8 +513,7 @@ public partial class MainWindow : MetroWindow
                 foreach (var issue in batch.Issues) report.AppendLine($"  {issue.Sheet}, linha {issue.Row}: {issue.Message}");
                 importReport = report.ToString();
                 var zero = batch.Items.Count(x => x.Price <= 0);
-                var pending = batch.Items.Count(x => x.Rule == QuantityRule.Pending);
-                var message = $"{batch.FileName}\n\n{batch.Items.Count:N0} condições válidas\n{zero:N0} preços zerados (bloqueados para impressão)\n{pending} condições pendentes\n{batch.Families?.Count ?? 0:N0} famílias com descrição\n{batch.Issues.Count} linhas rejeitadas\n\nImportar os itens válidos?";
+                var message = $"{batch.FileName}\n\n{batch.Items.Count:N0} condições válidas\n{zero:N0} preços zerados (bloqueados para impressão)\n{batch.Families?.Count ?? 0:N0} famílias com descrição\n{batch.Issues.Count} linhas rejeitadas\n\nImportar os itens válidos?";
                 if (batch.Items.Count == 0) { MessageBox.Show(this, "Nenhum item válido. Consulte o relatório."); continue; }
                 if (MessageBox.Show(this, message, "Conferir importação", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) continue;
                 cancellation.ThrowIfCancellationRequested();
@@ -809,7 +807,7 @@ public partial class MainWindow : MetroWindow
         {
             1 => !row.IsExpired,
             2 => row.IsExpired,
-            3 => row.Level is "attention" or "zero",
+            3 => row.Level == "zero",
             _ => true
         };
         var matchesFamily = family is null || (family.Kind switch
@@ -915,7 +913,6 @@ public partial class MainWindow : MetroWindow
         AddToBatchButton.IsEnabled = count > 0;
         AddFamiliesButton.IsEnabled = count > 0;
         AddGroupsButton.IsEnabled = Targets().Any(x => x.Item.Source == SourceKind.Promotion && !string.IsNullOrWhiteSpace(x.Item.GroupCode));
-        ConfirmRuleButton.IsEnabled = Targets().Any(x => x.Item.Source == SourceKind.Promotion);
     }
     private void ProductsGridKeyDown(object sender, KeyEventArgs e)
     {
@@ -1062,27 +1059,6 @@ public partial class MainWindow : MetroWindow
         if (skipped.Count > 0)
             ShowSkipped(plates.Count > 0 ? "Alguns grupos ficaram de fora" : "Nenhuma placa de grupo foi criada",
                 plates.Count > 0 ? "As placas possíveis foram adicionadas. Estes itens continuam marcados:" : "Estes itens não puderam virar placa de grupo:", skipped);
-    });
-
-    private void ConfirmRuleClick(object sender, RoutedEventArgs e) => Run(() =>
-    {
-        var promotions = Targets().Where(x => x.Item.Source == SourceKind.Promotion).ToList();
-        if (promotions.Count == 0) throw new InvalidOperationException("Marque ou destaque ao menos uma linha de promoção.");
-        var nl = Environment.NewLine;
-        var sample = string.Join(nl, promotions.Take(5).Select(x => $"• {x.Item.Description} — {x.Item.Quantity:0.##} un., valor {x.Item.Price:C2}"));
-        var more = promotions.Count > 5 ? $"{nl}… e mais {promotions.Count - 5}" : "";
-        var result = MessageBox.Show(this,
-            $"Confira a condição no VR Master antes de prosseguir.{nl}{nl}{promotions.Count} promoção(ões):{nl}{sample}{more}{nl}{nl}SIM: o valor é o TOTAL do conjunto.{nl}NÃO: o valor é POR UNIDADE ao comprar a quantidade.{nl}CANCELAR: manter sem confirmação.",
-            "Definir condição comercial", MessageBoxButton.YesNoCancel, MessageBoxImage.Question);
-        if (result == MessageBoxResult.Cancel) return;
-        var rule = result == MessageBoxResult.Yes ? QuantityRule.BundleTotal : QuantityRule.UnitPrice;
-        foreach (var row in promotions)
-        {
-            store.ConfirmPromotion(row.Item.Id, rule);
-            foreach (var b in basket.Where(x => x.Item.Id == row.Item.Id)) b.Item = b.Item with { Rule = rule };
-        }
-        InvalidatePreview(); RefreshProducts();
-        Status.Text = $"Condição definida para {promotions.Count} promoção(ões).";
     });
 
     private void RefreshTemplates(string? selectedId = null)

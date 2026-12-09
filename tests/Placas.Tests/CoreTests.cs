@@ -146,7 +146,7 @@ public class CoreTests
         var batch = VrImporter.ParseRows(rows, "test.xlsx", "Sheet0", "a")!;
         Assert.Empty(batch.Issues); var item = Assert.Single(batch.Items);
         Assert.Equal("51210", item.Code); Assert.Equal("24803", item.GroupCode);
-        Assert.Equal(2m, item.Quantity); Assert.Equal(QuantityRule.Pending, item.Rule);
+        Assert.Equal(2m, item.Quantity); Assert.Equal(QuantityRule.UnitPrice, item.Rule);
         Assert.Equal(new DateOnly(2026, 12, 31), item.End);
     }
     [Fact] public void InvalidGroupDoesNotLeakPreviousGroup()
@@ -174,10 +174,10 @@ public class CoreTests
     }
     [Fact] public void ZeroPriceCannotPrint()
         => Assert.Throws<InvalidOperationException>(() => new BatchService().Create([new(Item(0), 1)], PlateTemplate.Default(), Date));
-    [Fact] public void ExpiredOfferCannotPrint()
-        => Assert.Throws<InvalidOperationException>(() => new BatchService().Create([new(Item(), 1)], PlateTemplate.Default(), new(2027, 1, 1)));
-    [Fact] public void PendingPromotionCannotPrint()
-        => Assert.Throws<InvalidOperationException>(() => new BatchService().Create([new(Item() with { Source = SourceKind.Promotion, Quantity = 2, Rule = QuantityRule.Pending }, 1)], PlateTemplate.Default(), Date));
+    [Fact] public void ExpiredOfferCanPrint()
+        => new BatchService().Create([new(Item(), 1)], PlateTemplate.Default(), new(2027, 1, 1));
+    [Fact] public void PendingPromotionCanPrintAsUnitPrice()
+        => new BatchService().Create([new(Item() with { Source = SourceKind.Promotion, Quantity = 2, Rule = QuantityRule.Pending }, 1)], PlateTemplate.Default(), Date);
     [Fact] public void QuantityConditionMustBeVisible()
     {
         var template = PlateTemplate.Default(); template.Elements.RemoveAll(x => x.Text.Contains("{condicao}"));

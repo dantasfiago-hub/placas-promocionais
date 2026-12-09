@@ -28,7 +28,7 @@ public class RealFileTests
         Assert.Equal(54380, catalog.Items.Count); Assert.Equal(11437, catalog.Items.Count(x => x.Price == 0));
         Assert.Equal(14, offers.Items.Count); Assert.Equal(56, promotions.Items.Count);
         Assert.Equal(4, promotions.Items.Select(x => x.GroupCode).Distinct().Count());
-        Assert.Equal(7, promotions.Items.Count(x => x.Rule == QuantityRule.Pending));
+        Assert.DoesNotContain(promotions.Items, x => x.Rule == QuantityRule.Pending);
         var codes = catalog.Items.Select(x => x.Code).ToHashSet();
         Assert.All(offers.Items.Concat(promotions.Items), x => Assert.Contains(x.Code, codes));
         Assert.All(offers.Items, x => Assert.Equal(x.Price, catalog.Items.Single(p => p.Code == x.Code).Price));

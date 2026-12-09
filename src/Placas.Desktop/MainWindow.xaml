@@ -85,7 +85,7 @@
                 </StackPanel>
                 <StackPanel x:Name="ProductSituationFilter" Grid.Column="2">
                   <TextBlock Text="Situação" Style="{StaticResource GroupLabel}"/>
-                  <ComboBox x:Name="StatusFilter" SelectedIndex="0" SelectionChanged="ProductFilterChanged" ToolTip="Filtrar por situação"><ComboBoxItem Content="Todas"/><ComboBoxItem Content="Não vencidas"/><ComboBoxItem Content="Vencidas"/><ComboBoxItem Content="Requerem atenção"/></ComboBox>
+                  <ComboBox x:Name="StatusFilter" SelectedIndex="0" SelectionChanged="ProductFilterChanged" ToolTip="Filtrar por situação"><ComboBoxItem Content="Todas"/><ComboBoxItem Content="Não vencidas"/><ComboBoxItem Content="Vencidas"/><ComboBoxItem Content="Preços zerados"/></ComboBox>
                 </StackPanel>
                 <StackPanel x:Name="ProductFamilyFilter" Grid.Column="3">
                   <TextBlock Text="Família" Style="{StaticResource GroupLabel}"/>
@@ -118,7 +118,6 @@
                   </Button>
                   <Button x:Name="AddFamiliesButton" Style="{StaticResource SecondaryButton}" Click="AddFamiliesToBatchClick" ToolTip="Gera uma placa por família ou grupo de promoção">Placas por família</Button>
                   <Button x:Name="AddGroupsButton" Style="{StaticResource SecondaryButton}" Click="AddGroupsToBatchClick" ToolTip="Gera uma placa por grupo das promoções selecionadas">Placas por grupo</Button>
-                  <Button x:Name="ConfirmRuleButton" Style="{StaticResource SecondaryButton}" Content="Confirmar regra" Click="ConfirmRuleClick" ToolTip="Define se o valor da promoção é total do conjunto ou por unidade"/>
                 </WrapPanel>
               </DockPanel>
             </Border>
@@ -135,7 +134,7 @@
             </Expander>
           </StackPanel>
           <Expander DockPanel.Dock="Bottom" Header="Legenda e dicas" Margin="0,8,0,0">
-            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="4,6" Text="Marcar ou destacar: as ações valem para os itens carregados e marcados (caixa da primeira coluna); se nenhum estiver marcado, valem para as linhas destacadas (Ctrl/Shift+clique). Barra de espaço marca ou desmarca as linhas destacadas; Delete exclui. Os resultados são carregados conforme você rola a lista; os filtros de situação e família atuam sobre a busca completa. Cores: vermelho = vencida, amarelo = regra a confirmar, azul = futura. Passe o mouse sobre a linha para ver arquivo, aba e linha. Clique no cabeçalho para ordenar."/>
+            <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}" Margin="4,6" Text="Marcar ou destacar: as ações valem para os itens carregados e marcados (caixa da primeira coluna); se nenhum estiver marcado, valem para as linhas destacadas (Ctrl/Shift+clique). Barra de espaço marca ou desmarca as linhas destacadas; Delete exclui. Os resultados são carregados conforme você rola a lista; os filtros de situação e família atuam sobre a busca completa. Cores: vermelho = vencida, azul = futura. Passe o mouse sobre a linha para ver arquivo, aba e linha. Clique no cabeçalho para ordenar."/>
           </Expander>
           <DataGrid x:Name="ProductsGrid" MinHeight="100" SelectionMode="Extended" RowHeight="42" SelectionChanged="ProductsSelectionChanged" PreviewKeyDown="ProductsGridKeyDown" ScrollViewer.ScrollChanged="ProductsScrollChanged">
             <DataGrid.Resources>
@@ -152,7 +151,6 @@
               <Style x:Key="SituationText" TargetType="TextBlock" BasedOn="{StaticResource CellText}">
                 <Style.Triggers>
                   <DataTrigger Binding="{Binding Level}" Value="expired"><Setter Property="Foreground" Value="#B42318"/><Setter Property="FontWeight" Value="SemiBold"/></DataTrigger>
-                  <DataTrigger Binding="{Binding Level}" Value="attention"><Setter Property="Foreground" Value="#B54708"/><Setter Property="FontWeight" Value="SemiBold"/></DataTrigger>
                   <DataTrigger Binding="{Binding Level}" Value="zero"><Setter Property="Foreground" Value="#B54708"/></DataTrigger>
                   <DataTrigger Binding="{Binding Level}" Value="future"><Setter Property="Foreground" Value="#175CD3"/></DataTrigger>
                   <DataTrigger Binding="{Binding Level}" Value="ok"><Setter Property="Foreground" Value="#067647"/></DataTrigger>
@@ -166,7 +164,6 @@
                 <Style.Triggers>
                     <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="{DynamicResource AccentSoftBrush}"/></Trigger>
                     <DataTrigger Binding="{Binding Level}" Value="expired"><Setter Property="Background" Value="#FBE9E9"/></DataTrigger>
-                    <DataTrigger Binding="{Binding Level}" Value="attention"><Setter Property="Background" Value="#FFF4D6"/></DataTrigger>
                     <DataTrigger Binding="{Binding Level}" Value="future"><Setter Property="Background" Value="#EAF3FF"/></DataTrigger>
                     <Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="{DynamicResource SelectionBrush}"/><Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/></Trigger>
                 </Style.Triggers>
@@ -629,7 +626,7 @@
             <WrapPanel>
               <Button Content="Atualizar" Click="RefreshHistoryClick"/>
               <Button Content="Carregar cópia do lote" Click="LoadHistoryClick"/>
-              <TextBlock Text="Reimpressões verificam a validade na nova data de venda." VerticalAlignment="Center" Margin="10"/>
+              <TextBlock Text="A data de venda é registrada no lote e não impede a impressão." VerticalAlignment="Center" Margin="10"/>
             </WrapPanel>
           </StackPanel>
           <DataGrid x:Name="HistoryGrid" IsReadOnly="True" SelectionMode="Single" RowStyle="{StaticResource GridRowStyle}"><DataGrid.Columns>

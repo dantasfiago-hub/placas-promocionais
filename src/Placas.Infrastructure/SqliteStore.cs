@@ -809,20 +809,6 @@ public sealed class SqliteStore : IStore
         return labels.Order(StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
-    public void ConfirmPromotion(string itemId, QuantityRule rule)
-    {
-        if (rule == QuantityRule.Pending) throw new InvalidOperationException("Selecione uma regra confirmada.");
-        using var db = Open(); using var transaction = db.BeginTransaction();
-        using var read = db.CreateCommand(); read.Transaction = transaction;
-        read.CommandText = "SELECT json FROM items WHERE id=$id"; read.Parameters.AddWithValue("$id", itemId);
-        var item = JsonSerializer.Deserialize<PriceItem>((string?)read.ExecuteScalar() ?? throw new InvalidOperationException("Item não encontrado."))!;
-        if (item.Source != SourceKind.Promotion) throw new InvalidOperationException("Selecione uma promoção.");
-        using var write = db.CreateCommand(); write.Transaction = transaction;
-        write.CommandText = "UPDATE items SET json=$json WHERE id=$id";
-        write.Parameters.AddWithValue("$id", itemId);
-        write.Parameters.AddWithValue("$json", JsonSerializer.Serialize(item with { Rule = rule }));
-        write.ExecuteNonQuery(); transaction.Commit();
-    }
     public List<PlateTemplate> Templates()
     {
         using var db = Open(); using var command = db.CreateCommand(); command.CommandText = "SELECT json FROM templates ORDER BY rowid";

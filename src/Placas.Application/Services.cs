@@ -61,7 +61,6 @@ public interface IStore
 
     List<string> SearchFamilies(string text, SourceKind? source);
 
-    void ConfirmPromotion(string itemId, QuantityRule rule);
 
     List<PlateTemplate> Templates();
 

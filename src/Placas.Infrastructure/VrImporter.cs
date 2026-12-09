@@ -130,7 +130,7 @@ public sealed class VrImporter : ISpreadsheetImporter
                     familyMap[FamilyCode.Key(family)] = new FamilyInfo(family, familyDescription);
                 items.Add(new(id, key, code, description, price, normal, start, end, kind, group,
                     kind == SourceKind.Promotion ? quantity : 1,
-                    kind == SourceKind.Promotion && quantity > 1 ? QuantityRule.Pending : QuantityRule.UnitPrice,
+                    QuantityRule.UnitPrice,
                     file, sheet, i + 1, family,
                     GroupDescription: kind == SourceKind.Promotion ? groupDescription : null));
             }
