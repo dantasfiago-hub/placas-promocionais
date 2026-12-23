@@ -7,6 +7,7 @@ using System.Printing;
 using System.Text;
 using System.Text.Json;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -20,6 +21,31 @@ using Placas.Infrastructure;
 using Placas.Rendering;
 
 namespace Placas.Desktop;
+
+public static class IconButton
+{
+    public static readonly DependencyProperty IconProperty =
+        DependencyProperty.RegisterAttached("Icon", typeof(Geometry), typeof(IconButton),
+            new PropertyMetadata(null, OnIconChanged));
+
+    public static readonly DependencyProperty HasIconProperty =
+        DependencyProperty.RegisterAttached("HasIcon", typeof(bool), typeof(IconButton),
+            new PropertyMetadata(false));
+
+    public static Geometry? GetIcon(DependencyObject element) => (Geometry?)element.GetValue(IconProperty);
+    public static void SetIcon(DependencyObject element, Geometry geometry) => element.SetValue(IconProperty, geometry);
+    public static void SetIconByKey(DependencyObject element, string key)
+    {
+        var geometry = System.Windows.Application.Current.TryFindResource("Icon" + key) as Geometry
+            ?? throw new InvalidOperationException($"Ícone não encontrado: {key}");
+        SetIcon(element, geometry);
+    }
+    public static bool GetHasIcon(DependencyObject element) => (bool)element.GetValue(HasIconProperty);
+    private static void SetHasIcon(DependencyObject element, bool value) => element.SetValue(HasIconProperty, value);
+
+    private static void OnIconChanged(DependencyObject element, DependencyPropertyChangedEventArgs e)
+        => SetHasIcon(element, e.NewValue is Geometry);
+}
 
 public sealed class ProductRow(PriceItem item) : INotifyPropertyChanged
 {
@@ -730,6 +756,9 @@ public partial class MainWindow : MetroWindow
         var remove = new Button { Content = "Excluir", Style = (Style)FindResource("DangerButton") };
         var up = new Button { Content = "Mover para cima" };
         var down = new Button { Content = "Mover para baixo" };
+        IconButton.SetIconByKey(add, "Plus"); IconButton.SetIconByKey(rename, "Edit");
+        IconButton.SetIconByKey(remove, "Delete"); IconButton.SetIconByKey(up, "ArrowUp");
+        IconButton.SetIconByKey(down, "ArrowDown");
         void RefreshList()
         {
             list.ItemsSource = store.Sectors();
@@ -794,6 +823,7 @@ public partial class MainWindow : MetroWindow
         var combo = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(SectorChoice.Label), SelectedIndex = 0 };
         var save = new Button { Content = "Salvar", Style = (Style)FindResource("PrimaryButton") };
         var cancel = new Button { Content = "Cancelar" };
+        IconButton.SetIconByKey(save, "Save"); IconButton.SetIconByKey(cancel, "X");
         cancel.Click += (_, _) => window.DialogResult = false;
         save.Click += (_, _) => Run(() =>
         {
@@ -896,6 +926,7 @@ public partial class MainWindow : MetroWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var save = new Button { Content = "Salvar alterações" };
         var cancel = new Button { Content = "Cancelar" };
+        IconButton.SetIconByKey(save, "Save"); IconButton.SetIconByKey(cancel, "X");
         cancel.Click += (_, _) => window.DialogResult = false;
         save.Click += (_, _) =>
         {
@@ -1620,6 +1651,7 @@ public partial class MainWindow : MetroWindow
         combo.SelectionChanged += (_, _) =>
             preview.Source = combo.SelectedValue is string chosen && chosen.Length > 0 ? ToBitmap(store.GetImage(chosen), 360) : null;
         var add = new Button { Content = "Adicionar nova imagem…", HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(10, 3, 10, 3) };
+        IconButton.SetIconByKey(add, "Plus");
         add.Click += (_, _) => Run(() =>
         {
             var dialog = new OpenFileDialog { Filter = ImageFilter, Title = "Escolher imagem" };
@@ -1628,12 +1660,14 @@ public partial class MainWindow : MetroWindow
             renderer.ClearImageCache(); RefreshImages(); Load(newId);
         });
         var save = new Button { Content = "Salvar", IsDefault = true, Width = 90, Margin = new Thickness(0, 0, 8, 0) };
+        IconButton.SetIconByKey(save, "Save");
         save.Click += (_, _) =>
         {
             result = (true, combo.SelectedValue is string chosen && chosen.Length > 0 ? chosen : null);
             window.DialogResult = true;
         };
         var cancel = new Button { Content = "Cancelar", IsCancel = true, Width = 90 };
+        IconButton.SetIconByKey(cancel, "X");
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(save); buttons.Children.Add(cancel);
         var panel = new StackPanel { Margin = new Thickness(18) };
@@ -1680,6 +1714,7 @@ public partial class MainWindow : MetroWindow
         var use = new Button { Content = "Usar", IsDefault = true, Width = 90, Margin = new Thickness(0, 0, 8, 0) };
         var typed = new Button { Content = "Usar o texto digitado", Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 8, 0), Padding = new Thickness(10, 3, 10, 3) };
         var cancel = new Button { Content = "Cancelar", IsCancel = true, Width = 90 };
+        IconButton.SetIconByKey(use, "Check"); IconButton.SetIconByKey(typed, "Edit"); IconButton.SetIconByKey(cancel, "X");
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         buttons.Children.Add(typed); buttons.Children.Add(use); buttons.Children.Add(cancel);
 
@@ -1842,6 +1877,7 @@ public partial class MainWindow : MetroWindow
         var fileRow = new WrapPanel();
         var chooseFile = new Button { Content = "Escolher planilha…", Margin = new Thickness(0, 0, 8, 0) };
         var reloadFile = new Button { Content = "Recarregar", Margin = new Thickness(0, 0, 8, 0) };
+        IconButton.SetIconByKey(chooseFile, "Upload"); IconButton.SetIconByKey(reloadFile, "Refresh");
         var fileName = new TextBlock { Text = "Nenhuma planilha escolhida.", VerticalAlignment = VerticalAlignment.Center, MaxWidth = 600, TextTrimming = TextTrimming.CharacterEllipsis };
         fileRow.Children.Add(chooseFile);
         fileRow.Children.Add(reloadFile);
@@ -1871,6 +1907,7 @@ public partial class MainWindow : MetroWindow
         var emptyPolicy = new ComboBox { Width = 210, ItemsSource = new[] { "Ignorar linha com campo vazio", "Imprimir campos em branco" }, SelectedIndex = 0, Margin = new Thickness(14, 0, 8, 0) };
         var remember = new CheckBox { Content = "Lembrar para este layout", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0) };
         var forget = new Button { Content = "Esquecer mapeamento deste layout", Margin = new Thickness(0, 0, 8, 0) };
+        IconButton.SetIconByKey(forget, "X");
         copiesRow.Children.Add(new TextBlock { Text = "Cópias:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         copiesRow.Children.Add(copiesMode);
         copiesRow.Children.Add(copiesNumber);
@@ -1885,6 +1922,7 @@ public partial class MainWindow : MetroWindow
         var summary = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Text = "Confira se cada campo está com a coluna certa." };
         var create = new Button { Content = "Imprimir 0 placas (0 ignoradas)", Style = (Style)FindResource("PrimaryButton"), IsEnabled = false, Margin = new Thickness(8, 0, 0, 0) };
         var close = new Button { Content = "Fechar", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
+        IconButton.SetIconByKey(create, "Printer"); IconButton.SetIconByKey(close, "X");
         DockPanel.SetDock(create, Dock.Right);
         DockPanel.SetDock(close, Dock.Right);
         footerButtons.Children.Add(create);
@@ -1905,11 +1943,15 @@ public partial class MainWindow : MetroWindow
         DockPanel.SetDock(previewTitle, Dock.Top);
         previewPanel.Children.Add(previewTitle);
         var zoomRow = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
-        var zoomOut = new Button { Content = "−", Width = 28, Padding = new Thickness(2), ToolTip = "Diminuir zoom", Margin = new Thickness(0, 0, 4, 0) };
+        var zoomOut = new Button { Width = 28, Padding = new Thickness(2), ToolTip = "Diminuir zoom", Margin = new Thickness(0, 0, 4, 0) };
         var zoomSlider = new Slider { Minimum = 50, Maximum = 200, Value = 100, Width = 100, TickFrequency = 10, IsSnapToTickEnabled = false, VerticalAlignment = VerticalAlignment.Center };
         var zoomText = new TextBlock { Text = "100%", Width = 42, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        var zoomIn = new Button { Content = "+", Width = 28, Padding = new Thickness(2), ToolTip = "Aumentar zoom", Margin = new Thickness(4, 0, 4, 0) };
+        var zoomIn = new Button { Width = 28, Padding = new Thickness(2), ToolTip = "Aumentar zoom", Margin = new Thickness(4, 0, 4, 0) };
         var zoomFit = new Button { Content = "Ajustar", Width = 58, Padding = new Thickness(3), ToolTip = "Restaurar o zoom padrão" };
+        IconButton.SetIconByKey(zoomOut, "Minus"); IconButton.SetIconByKey(zoomIn, "Plus");
+        IconButton.SetIconByKey(zoomFit, "Fit");
+        AutomationProperties.SetName(zoomOut, "Diminuir zoom");
+        AutomationProperties.SetName(zoomIn, "Aumentar zoom");
         zoomRow.Children.Add(new TextBlock { Text = "Zoom:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) });
         zoomRow.Children.Add(zoomOut);
         zoomRow.Children.Add(zoomSlider);
@@ -1947,8 +1989,11 @@ public partial class MainWindow : MetroWindow
         zoomIn.Click += (_, _) => zoomSlider.Value = Math.Min(zoomSlider.Maximum, zoomSlider.Value + 10);
         zoomFit.Click += (_, _) => zoomSlider.Value = 100;
         var navigation = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
-        var previousLine = new Button { Content = "◀", ToolTip = "Linha anterior" };
-        var nextLine = new Button { Content = "▶", ToolTip = "Próxima linha" };
+        var previousLine = new Button { ToolTip = "Linha anterior" };
+        var nextLine = new Button { ToolTip = "Próxima linha" };
+        IconButton.SetIconByKey(previousLine, "ArrowLeft"); IconButton.SetIconByKey(nextLine, "ArrowRight");
+        AutomationProperties.SetName(previousLine, "Linha anterior");
+        AutomationProperties.SetName(nextLine, "Próxima linha");
         var lineLabel = new TextBlock { Text = "Linha 0 de 0", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
         navigation.Children.Add(previousLine); navigation.Children.Add(lineLabel); navigation.Children.Add(nextLine);
         DockPanel.SetDock(navigation, Dock.Bottom);
@@ -2064,6 +2109,7 @@ public partial class MainWindow : MetroWindow
                 rowPanel.Children.Add(columnPicker);
                 var format = new ComboBox { ItemsSource = new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" }, SelectedIndex = 0, Visibility = Visibility.Collapsed };
                 var formatButton = new Button { Content = "formato…", Padding = new Thickness(4, 1, 4, 1), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(4, 2, 4, 2), ToolTip = "Alterar formato detectado" };
+                IconButton.SetIconByKey(formatButton, "Settings");
                 formatButton.ContextMenu = new ContextMenu();
                 foreach (var choice in new[] { "Automático", "Texto", "Número", "Moeda (R$)", "Data" })
                 {
@@ -2579,6 +2625,7 @@ public partial class MainWindow : MetroWindow
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var panel = new DockPanel(); var button = new Button { Content = "Confirmar envio à impressora", Margin = new Thickness(12) };
+        IconButton.SetIconByKey(button, "Printer");
         button.Click += (_, _) => window.DialogResult = true;
         DockPanel.SetDock(button, Dock.Bottom); panel.Children.Add(button);
         var viewer = new DocumentViewer { Document = document };
@@ -2657,6 +2704,7 @@ public partial class MainWindow : MetroWindow
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var save = new Button { Content = "Salvar" };
         var cancel = new Button { Content = "Cancelar", Margin = new Thickness(6, 0, 0, 0) };
+        IconButton.SetIconByKey(save, "Save"); IconButton.SetIconByKey(cancel, "X");
         cancel.Click += (_, _) => window.DialogResult = false;
         save.Click += (_, _) => Run(() =>
         {
