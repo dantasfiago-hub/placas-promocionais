@@ -347,6 +347,12 @@ public partial class MainWindow : MetroWindow
         MainHeaderGrid.ColumnDefinitions[0].Width = new GridLength(compactHeader ? 48 : 220);
         MainHeaderGrid.ColumnDefinitions[2].Width = new GridLength(compactHeader ? 116 : 190);
         BrandTitle.Visibility = compactHeader ? Visibility.Collapsed : Visibility.Visible;
+        HeaderBrandPanel.Margin = compactHeader
+            ? new Thickness(10, 0, 0, 0)
+            : new Thickness(20, 0, 0, 0);
+        HeaderLogoBorder.Margin = compactHeader
+            ? new Thickness(0)
+            : new Thickness(0, 0, 10, 0);
         UpdateBatchCount();
         MainNavScroll.HorizontalScrollBarVisibility = compactHeader ? ScrollBarVisibility.Auto : ScrollBarVisibility.Disabled;
 
