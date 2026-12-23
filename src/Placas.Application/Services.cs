@@ -26,6 +26,12 @@ public interface IStore
     void SaveItem(PriceItem item);
     void SaveFamily(FamilyInfo family);
     void SaveGroupDescription(string groupCode, string description);
+    List<SectorInfo> Sectors();
+    void SaveSector(SectorInfo sector);
+    void DeleteSector(string id);
+    void MoveSector(string id, int direction);
+    void SetProductSector(string code, string? sectorId);
+    void SetProductSectorBulk(IReadOnlyCollection<string> codes, string? sectorId);
 
     string? FindImage(string hash);
     string AddImage(string name, string hash, byte[] data, byte[] thumbnail);
@@ -186,7 +192,13 @@ public enum SpreadsheetFieldFormat { Auto, Text, Number, Currency, Date }
 public sealed record SpreadsheetMapping(string Field, int? ColumnIndex, SpreadsheetFieldFormat Format, bool Required);
 public sealed record SpreadsheetLine(int SourceRow, IReadOnlyList<object?> Cells);
 public sealed record SpreadsheetIssue(int SourceRow, string Field, string Message, bool IsWarning = false);
-public sealed record SpreadsheetPlateRow(int SourceRow, IReadOnlyDictionary<string, string> Values, int Copies, IReadOnlyList<SpreadsheetIssue> Issues);
+public sealed record SpreadsheetPlateRow(
+    int SourceRow,
+    IReadOnlyDictionary<string, string> Values,
+    int Copies,
+    IReadOnlyList<SpreadsheetIssue> Issues,
+    string? SectorName = null,
+    bool SectorMapped = false);
 public sealed record SpreadsheetColumnSuggestion(int ColumnIndex, double Confidence, string Reason);
 public enum SpreadsheetCopiesMode { OneForAll, Fixed, Column }
 public enum EmptyFieldPolicy { IgnoreLine, PrintBlank }
@@ -227,7 +239,8 @@ public static class SpreadsheetMapper
             ["quantidade"] = ["quantidade", "qtd"],
             ["subdescricao"] = ["subdescricao", "complemento"],
             ["familia"] = ["familia"],
-            ["descricao_familia"] = ["descricao familia"]
+            ["descricao_familia"] = ["descricao familia"],
+            ["setor"] = ["setor", "departamento"]
         };
 
     public static string NormalizeHeader(string value)
@@ -392,7 +405,8 @@ public static class SpreadsheetMapper
             else if (emptyRequired)
                 issues.Add(new(line.SourceRow, "Linha", "Linha ignorada porque um campo obrigatório está vazio."));
             var hasMappedEmptyField = mappings.Any(mapping =>
-                mapping.ColumnIndex is { } index
+                NormalizeHeader(mapping.Field) != "setor"
+                && mapping.ColumnIndex is { } index
                 && (index >= line.Cells.Count || string.IsNullOrWhiteSpace(CellText(line.Cells[index]))));
             if (hasMappedEmptyField && options.EmptyFieldPolicy == EmptyFieldPolicy.IgnoreLine
                 && !issues.Any(issue => issue.Field == "Linha"))
@@ -594,7 +608,8 @@ public static class SpreadsheetMapper
 
 public sealed class BatchService
 {
-    public PrintBatch Create(IEnumerable<PrintItem> selection, PlateTemplate template, DateOnly saleDate)
+    public PrintBatch Create(IEnumerable<PrintItem> selection, PlateTemplate template, DateOnly saleDate,
+        IReadOnlyList<SectorInfo>? sectors = null)
     {
         PlateRules.ValidateTemplate(template);
         var items = selection.ToList();
@@ -620,6 +635,10 @@ public sealed class BatchService
             );
         }
 
+        var ordered = sectors is null ? items : items
+            .OrderBy(x => SectorOrdering.Rank(x.Product.SectorName, sectors))
+            .ThenBy(x => x.Product.Description, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
         var snapshot =
             JsonSerializer.Deserialize<PlateTemplate>(
                 JsonSerializer.Serialize(template)
@@ -630,14 +649,16 @@ public sealed class BatchService
             DateTimeOffset.Now,
             saleDate,
             snapshot,
-            items
+            ordered
         );
     }
 
     public PrintBatch CreateSpreadsheet(
         IEnumerable<SpreadsheetPlateRow> rows,
         PlateTemplate template,
-        DateOnly saleDate)
+        DateOnly saleDate,
+        IReadOnlyList<SectorInfo>? sectors = null,
+        bool sortBySector = false)
     {
         PlateRules.ValidateTemplate(template);
         var valid = rows.Where(x => x.Issues.Count == 0).ToList();
@@ -649,7 +670,14 @@ public sealed class BatchService
         var snapshot = JsonSerializer.Deserialize<PlateTemplate>(JsonSerializer.Serialize(template))!;
         var resolved = valid.Select(x => new ResolvedPlateItem(
             new Dictionary<string, string>(x.Values, StringComparer.OrdinalIgnoreCase),
-            x.Copies)).ToList();
+            x.Copies,
+            x.SectorName,
+            x.SourceRow.ToString(CultureInfo.InvariantCulture))).ToList();
+        if (sortBySector && sectors is not null)
+            resolved = resolved
+                .OrderBy(x => SectorOrdering.Rank(x.SectorName, sectors))
+                .ThenBy(x => x.Values.TryGetValue("descricao", out var description) ? description : "", StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
         return new PrintBatch(Guid.NewGuid().ToString("N"), DateTimeOffset.Now, saleDate,
             snapshot, [], "spreadsheet", resolved);
     }

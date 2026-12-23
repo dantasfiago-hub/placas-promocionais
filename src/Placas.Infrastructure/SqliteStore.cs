@@ -39,9 +39,9 @@ public sealed class SqliteStore : IStore
             CREATE TABLE IF NOT EXISTS templates(id TEXT PRIMARY KEY, json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS layout_column_maps(layout_id TEXT PRIMARY KEY, json TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY, created TEXT NOT NULL, status TEXT NOT NULL, detail TEXT NOT NULL, json TEXT NOT NULL);
-            PRAGMA user_version=2;
             """;
         command.ExecuteNonQuery();
+        MigrateToV3(db);
         if (!HasColumn(db, "families", "manual"))
         {
             using var alter = db.CreateCommand();
@@ -53,7 +53,11 @@ public sealed class SqliteStore : IStore
     }
     private SqliteConnection Open()
     {
-        var connection = new SqliteConnection(connectionString); connection.Open(); return connection;
+        var connection = new SqliteConnection(connectionString); connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = "PRAGMA foreign_keys=ON";
+        command.ExecuteNonQuery();
+        return connection;
     }
     private static bool HasColumn(SqliteConnection db, string table, string column)
     {
@@ -64,6 +68,41 @@ public sealed class SqliteStore : IStore
             if (string.Equals(reader.GetString(1), column, StringComparison.OrdinalIgnoreCase))
                 return true;
         return false;
+    }
+
+    private static void MigrateToV3(SqliteConnection db)
+    {
+        using var versionCommand = db.CreateCommand();
+        versionCommand.CommandText = "PRAGMA user_version";
+        var version = Convert.ToInt32(versionCommand.ExecuteScalar());
+        if (version < 2)
+        {
+            using var legacy = db.CreateCommand();
+            legacy.CommandText = "PRAGMA user_version=2";
+            legacy.ExecuteNonQuery();
+            version = 2;
+        }
+        if (version >= 3) return;
+
+        using var tx = db.BeginTransaction();
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS sectors(
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                sort_order INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS product_sectors(
+                code TEXT PRIMARY KEY,
+                sector_id TEXT NOT NULL,
+                FOREIGN KEY(sector_id) REFERENCES sectors(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS ix_product_sectors_sector ON product_sectors(sector_id);
+            PRAGMA user_version=3;
+            """;
+        command.ExecuteNonQuery();
+        tx.Commit();
     }
 
     private static void InitializeProductDetails(SqliteConnection db)
@@ -524,6 +563,138 @@ public sealed class SqliteStore : IStore
         return result;
     }
 
+    private static Dictionary<string, string> LoadSectorNames(SqliteConnection db)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT p.code,s.name FROM product_sectors p INNER JOIN sectors s ON s.id=p.sector_id";
+        var result = new Dictionary<string, string>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) result[reader.GetString(0)] = reader.GetString(1);
+        return result;
+    }
+
+    public List<SectorInfo> Sectors()
+    {
+        using var db = Open(); using var command = db.CreateCommand();
+        command.CommandText = "SELECT id,name,sort_order FROM sectors ORDER BY sort_order,name COLLATE NOCASE";
+        var result = new List<SectorInfo>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            result.Add(new SectorInfo(reader.GetString(0), reader.GetString(1), reader.GetInt32(2)));
+        return result;
+    }
+
+    public void SaveSector(SectorInfo sector)
+    {
+        if (string.IsNullOrWhiteSpace(sector.Name))
+            throw new InvalidOperationException("O nome do setor não pode ficar vazio.");
+        using var db = Open(); using var tx = db.BeginTransaction();
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = """
+            INSERT INTO sectors(id,name,sort_order) VALUES($id,$name,$order)
+            ON CONFLICT(id) DO UPDATE SET name=$name
+            """;
+        command.Parameters.AddWithValue("$id", sector.Id);
+        command.Parameters.AddWithValue("$name", sector.Name.Trim());
+        command.Parameters.AddWithValue("$order", sector.SortOrder);
+        try { command.ExecuteNonQuery(); }
+        catch (SqliteException ex) when (ex.SqliteErrorCode == 19)
+        {
+            throw new InvalidOperationException("Já existe um setor com esse nome.", ex);
+        }
+        tx.Commit();
+    }
+
+    public void DeleteSector(string id)
+    {
+        using var db = Open(); using var tx = db.BeginTransaction();
+        using var links = db.CreateCommand(); links.Transaction = tx;
+        links.CommandText = "DELETE FROM product_sectors WHERE sector_id=$id";
+        links.Parameters.AddWithValue("$id", id);
+        links.ExecuteNonQuery();
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "DELETE FROM sectors WHERE id=$id";
+        command.Parameters.AddWithValue("$id", id);
+        command.ExecuteNonQuery();
+        ReorderSectors(db, tx);
+        tx.Commit();
+    }
+
+    public void MoveSector(string id, int direction)
+    {
+        if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
+        using var db = Open(); using var tx = db.BeginTransaction();
+        var sectors = ReadSectors(db, tx);
+        var current = sectors.FindIndex(x => x.Id == id);
+        var target = current + direction;
+        if (current < 0 || target < 0 || target >= sectors.Count) { tx.Commit(); return; }
+        var currentSector = sectors[current];
+        var targetSector = sectors[target];
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "UPDATE sectors SET sort_order=$order WHERE id=$id";
+        command.Parameters.Add("$id", SqliteType.Text);
+        command.Parameters.Add("$order", SqliteType.Integer);
+        command.Prepare();
+        command.Parameters["$id"].Value = currentSector.Id;
+        command.Parameters["$order"].Value = targetSector.SortOrder;
+        command.ExecuteNonQuery();
+        command.Parameters["$id"].Value = targetSector.Id;
+        command.Parameters["$order"].Value = currentSector.SortOrder;
+        command.ExecuteNonQuery();
+        tx.Commit();
+    }
+
+    public void SetProductSector(string code, string? sectorId)
+        => SetProductSectorBulk([code], sectorId);
+
+    public void SetProductSectorBulk(IReadOnlyCollection<string> codes, string? sectorId)
+    {
+        if (codes.Count == 0) return;
+        using var db = Open(); using var tx = db.BeginTransaction();
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = sectorId is null
+            ? "DELETE FROM product_sectors WHERE code=$code"
+            : "INSERT INTO product_sectors(code,sector_id) VALUES($code,$sector) ON CONFLICT(code) DO UPDATE SET sector_id=$sector";
+        command.Parameters.Add("$code", SqliteType.Text);
+        command.Parameters.Add("$sector", SqliteType.Text);
+        command.Prepare();
+        foreach (var raw in codes.Distinct())
+        {
+            var code = ProductCode.Normalize(raw);
+            command.Parameters["$code"].Value = code;
+            command.Parameters["$sector"].Value = (object?)sectorId ?? DBNull.Value;
+            command.ExecuteNonQuery();
+        }
+        tx.Commit();
+    }
+
+    private static List<SectorInfo> ReadSectors(SqliteConnection db, SqliteTransaction tx)
+    {
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "SELECT id,name,sort_order FROM sectors ORDER BY sort_order,name COLLATE NOCASE";
+        var result = new List<SectorInfo>();
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            result.Add(new SectorInfo(reader.GetString(0), reader.GetString(1), reader.GetInt32(2)));
+        return result;
+    }
+
+    private static void ReorderSectors(SqliteConnection db, SqliteTransaction tx)
+    {
+        var sectors = ReadSectors(db, tx);
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "UPDATE sectors SET sort_order=$order WHERE id=$id";
+        command.Parameters.Add("$id", SqliteType.Text);
+        command.Parameters.Add("$order", SqliteType.Integer);
+        command.Prepare();
+        for (var i = 0; i < sectors.Count; i++)
+        {
+            command.Parameters["$id"].Value = sectors[i].Id;
+            command.Parameters["$order"].Value = i;
+            command.ExecuteNonQuery();
+        }
+    }
+
     public void DeleteItem(string id) => DeleteItems([id]);
 
     public int DeleteItems(IReadOnlyCollection<string> ids)
@@ -771,11 +942,16 @@ public sealed class SqliteStore : IStore
         var groups = LoadGroupDescriptions(db);
         var productImages = LoadProductImages(db);
         var familyImages = LoadFamilyImages(db);
+        var sectorNames = LoadSectorNames(db);
         using var reader = command.ExecuteReader(); var result = new List<PriceItem>();
         while (reader.Read())
         {
             var item = JsonSerializer.Deserialize<PriceItem>(reader.GetString(0))!;
-            item = item with { ImageId = productImages.GetValueOrDefault(item.Code) };
+            item = item with
+            {
+                ImageId = productImages.GetValueOrDefault(item.Code),
+                SectorName = sectorNames.GetValueOrDefault(item.Code)
+            };
             if (!string.IsNullOrWhiteSpace(item.Family))
             {
                 var familyKey = FamilyCode.Key(item.Family);

@@ -26,6 +26,27 @@ public static class FamilyCode
 }
 
 public sealed record FamilyInfo(string Code, string Description);
+public sealed record SectorInfo(string Id, string Name, int SortOrder);
+
+public static class SectorOrdering
+{
+    public static int Compare(string? left, string? right, IReadOnlyList<SectorInfo> sectors)
+    {
+        var leftRank = Rank(left, sectors);
+        var rightRank = Rank(right, sectors);
+        if (leftRank != rightRank) return leftRank.CompareTo(rightRank);
+        if (leftRank == int.MaxValue) return 0;
+        return string.Compare(left, right, StringComparison.CurrentCultureIgnoreCase);
+    }
+
+    public static int Rank(string? name, IReadOnlyList<SectorInfo> sectors)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return int.MaxValue;
+        var match = sectors.FirstOrDefault(x =>
+            string.Equals(x.Name, name, StringComparison.CurrentCultureIgnoreCase));
+        return match is null ? int.MaxValue - 1 : match.SortOrder;
+    }
+}
 
 public static class ImageSources
 {
@@ -45,13 +66,17 @@ public sealed record PriceItem(
     SourceKind Source, string? GroupCode, decimal Quantity,
     QuantityRule Rule, string FileName, string Sheet, int Row, string? Family = null,
     string? SubDescription = null, string? FamilyDescription = null, string? GroupDescription = null,
-    string? ImageId = null, string? FamilyImageId = null);
+    string? ImageId = null, string? FamilyImageId = null, string? SectorName = null);
 
 public sealed record ImportIssue(string Sheet, int Row, string Message);
 public sealed record ImportBatch(string Hash, string FileName, List<PriceItem> Items, List<ImportIssue> Issues,
     List<FamilyInfo>? Families = null);
 public sealed record PrintItem(PriceItem Product, int Copies);
-public sealed record ResolvedPlateItem(IReadOnlyDictionary<string, string> Values, int Copies);
+public sealed record ResolvedPlateItem(
+    IReadOnlyDictionary<string, string> Values,
+    int Copies,
+    string? SectorName = null,
+    string? Key = null);
 public sealed record PrintBatch(string Id, DateTimeOffset CreatedAt, DateOnly SaleDate,
     PlateTemplate Template, List<PrintItem> Items,
     string BatchType = "catalog",

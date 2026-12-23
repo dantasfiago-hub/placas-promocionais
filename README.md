@@ -9,13 +9,16 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 3. Em **Produtos e importação**, importe a base e os relatórios `.xls` / `.xlsx`.
 4. Confira os totais e confirme a importação dos registros válidos. Linhas rejeitadas aparecem no relatório.
 5. Pesquise os produtos, marque a primeira coluna e clique em **Adicionar marcados ao lote**. Você pode repetir a pesquisa e adicionar mais itens sem perder o lote.
-6. Em **Layouts salvos**, ajuste textos, campos, posição, dimensões, cores e fontes. Clique em **Salvar layout**.
-7. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item.
-8. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
+6. Em **Produtos**, use **Setores** para cadastrar, renomear, excluir e ordenar setores. Use **Definir setor** para atribuir um setor aos produtos marcados ou selecione o setor na edição de um produto. O setor pertence ao código normalizado e vale para catálogo, ofertas e promoções.
+7. Em **Layouts salvos**, ajuste textos, campos, posição, dimensões, cores e fontes. Clique em **Salvar layout**.
+8. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item.
+9. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
 
 ### Criação em massa por planilha
 
 Em **Lote e impressão**, clique em **Criação em massa…**. Escolha um `.xlsx`, `.xls` ou CSV simples, selecione a aba quando houver mais de uma e indique se a primeira linha é cabeçalho. A prévia da placa acompanha a linha atual em zoom reduzido, exibindo toda a largura e metade do comprimento. Ajuste o zoom pelo controle de 50% a 200%; use as barras de rolagem para mover a prévia ampliada e as setas para navegar entre linhas. À direita, confira e corrija as sugestões em **O que vai em cada campo**; em cada campo, escolha manualmente a coluna da planilha ou “não usar”. Só são exibidos os campos usados pelo layout. A tabela abaixo mantém as linhas inválidas visíveis, com o motivo, mas elas não entram no lote.
+
+Na criação em massa, o campo opcional **Setor** pode ser mapeado para uma coluna. Sem essa coluna, a ordem das linhas é mantida. Setores ainda não cadastrados aparecem no final e não são criados automaticamente.
 
 O formato é detectado quando possível; use **formato…** para alterá-lo ou resolver uma ambiguidade. Campos de data curta (`início`/`validade` curta) podem usar a mesma coluna de data completa e são exibidos como `dd/MM`. Configure cópias (1 para todas, N para todas ou uma coluna) e a regra de campos vazios. Cada campo pode ser marcado como obrigatório; preço vem obrigatório quando usado pelo layout. Cópias aceitam 1–500 por placa e o lote tem limite de 2.000 placas. Linhas com campo obrigatório vazio, número/data inválido, cópias fora do limite ou texto que não cabe na fonte mínima ficam fora da impressão. Corrija a planilha e clique em **Recarregar**; o aplicativo não edita o arquivo.
 
@@ -47,6 +50,8 @@ O modelo inicial mede **95 × 135 mm**, permitindo quatro placas em A4 com marge
 - Promoções: linhas de grupo com código, período e quantidade, seguidas de produtos com `código - descrição` e `Valor Final`.
 - A detecção usa cabeçalhos normalizados, não o nome do arquivo. Cabeçalhos podem mudar de ordem.
 - Códigos `010486` e `10486` têm a mesma chave; a grafia original é preservada.
+- O setor é atribuído ao código normalizado. Reimportações não apagam a atribuição; excluir um setor deixa os produtos “Sem setor”.
+- O lote é ordenado por setor, depois por descrição. “Sem setor” fica no final. O mesmo ordenamento é usado na grade, prévia, PDF, impressão e histórico.
 - Preços zero são importados para consulta, mas bloqueados na impressão.
 - Para quantidade maior que 1, confirme no VR Master se o valor é unitário ou total do conjunto. Destaque a linha e clique em **Confirmar regra da promoção destacada**. A confirmação vale para aquele produto/condição; uma nova exportação substituindo a condição exige nova revisão.
 - Não existe escolha automática do menor preço. O lote aceita uma condição por produto.
@@ -86,7 +91,7 @@ tests/Placas.Tests/       Regras, persistência e importação
 
 As dependências apontam para Domain/Application. As telas usam serviços por interfaces; o domínio não conhece WPF, SQLite ou Excel. A interface utiliza bindings e modelos de linha observáveis, com coordenação de eventos no code-behind. Uma camada MVVM completa não é necessária para o núcleo desta versão e pode ser adicionada sem alterar as regras.
 
-SQLite é acessado por `Microsoft.Data.Sqlite` com SQL parametrizado e transações. Preços são persistidos no JSON tipado das entidades e desserializados como `decimal`, sem colunas REAL. O banco usa `user_version=2`; futuras mudanças de esquema devem incluir migrações explícitas.
+SQLite é acessado por `Microsoft.Data.Sqlite` com SQL parametrizado e transações. Preços são persistidos no JSON tipado das entidades e desserializados como `decimal`, sem colunas REAL. O banco usa `user_version=3`; a migração v2→v3 cria os setores e vínculos produto-setor sem apagar produtos, layouts ou histórico.
 
 ## Desenvolver
 

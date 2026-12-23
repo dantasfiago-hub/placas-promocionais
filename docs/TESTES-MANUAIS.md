@@ -59,4 +59,15 @@ Build automatizado não comprova comportamento do driver ou saída física. Exec
 54. Consultar o histórico, fechar o app, reabrir e carregar a entrada da planilha sem o arquivo original. Confirmar reimpressão e que o histórico não contém nome/caminho/aba da planilha nem células não mapeadas.
 55. Inspecionar o SQLite após os testes: `layout_column_maps` pode conter apenas layout, pares nome de coluna normalizado → campo e opções permitidas. Confirmar que não há dados de células, caminho/nome de arquivo, aba ou contagem de linhas nessa tabela. Verificar que `user_version` permaneceu compatível e que bancos antigos abrem.
 
+56. Em Produtos, clicar em Setores. Criar Mercearia, Bebidas e Limpeza; tentar criar “mercearia” novamente e confirmar bloqueio. Renomear Mercearia e mover os setores para cima/baixo; conferir a ordem.
+57. Editar um produto e escolher um setor. Confirmar que catálogo, oferta e promoção do mesmo código mostram o mesmo setor. Marcar vários produtos e usar Definir setor; confirmar atribuição em massa.
+58. Excluir um setor e confirmar que seus produtos ficam “Sem setor”. Reimportar relatórios do mesmo código e confirmar que o setor não é perdido.
+59. Na aba Produtos, confirmar a coluna Setor e filtrar por setor, inclusive “Sem setor”. Pesquisar e conferir que os filtros continuam funcionando com paginação.
+60. Montar um lote com setores misturados. Conferir grade, prévia, PDF e impressão: ordem por setor definido, descrição dentro do setor e “Sem setor” no final.
+61. Criar placas por família ou grupo com membros de setores diferentes. Confirmar aviso ao usuário e uso do setor que vem primeiro na ordem definida.
+62. Carregar uma entrada antiga do histórico sem setor e conferir que ela abre na ordem original. Carregar um histórico novo e confirmar o mesmo ordenamento do lote.
+63. Em Criação em massa, mapear uma coluna opcional Setor. Conferir setores conhecidos na ordem, desconhecidos no final e sem cadastro automático. Remover o mapeamento e confirmar que as linhas permanecem na ordem original.
+64. Na criação em massa, usar célula vazia na coluna Setor e confirmar que a linha fica “Sem setor”, sem ser ignorada pela política de campos vazios.
+65. Inspecionar o SQLite após migração: `user_version=3`, tabelas `sectors` e `product_sectors`, produtos/layouts/histórico preservados e vínculos por código normalizado.
+
 Registrar versão do Windows, modelo/driver da impressora, papel, resultado e eventuais ajustes necessários.

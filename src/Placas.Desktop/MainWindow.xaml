@@ -6,8 +6,8 @@
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="190"/>
       </Grid.ColumnDefinitions>
-      <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
-        <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentBrush}" Margin="0,0,10,0">
+      <StackPanel x:Name="HeaderBrandPanel" Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="20,0,0,0">
+        <Border x:Name="HeaderLogoBorder" Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentBrush}" Margin="0,0,10,0">
           <TextBlock Text="P" Foreground="White" FontSize="17" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center"/>
         </Border>
         <TextBlock x:Name="BrandTitle" Text="Placas Promocionais" Foreground="{DynamicResource TextPrimaryBrush}" FontSize="14" FontWeight="Bold" VerticalAlignment="Center"/>
@@ -72,6 +72,7 @@
                   <ColumnDefinition Width="1.35*"/>
                   <ColumnDefinition Width="1.35*"/>
                   <ColumnDefinition Width="1.35*"/>
+                  <ColumnDefinition Width="1.35*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/></Grid.RowDefinitions>
@@ -91,7 +92,11 @@
                   <TextBlock Text="Família" Style="{StaticResource GroupLabel}"/>
                   <ComboBox x:Name="FamilyFilter" DisplayMemberPath="Label" SelectionChanged="ProductFilterChanged"/>
                 </StackPanel>
-                <Button x:Name="SearchButton" Grid.Column="4" Content="Pesquisar" Click="SearchClick" VerticalAlignment="Bottom" Margin="3"/>
+                <StackPanel x:Name="ProductSectorFilter" Grid.Column="4">
+                  <TextBlock Text="Setor" Style="{StaticResource GroupLabel}"/>
+                  <ComboBox x:Name="SectorFilter" DisplayMemberPath="Label" SelectionChanged="ProductFilterChanged"/>
+                </StackPanel>
+                <Button x:Name="SearchButton" Grid.Column="5" Content="Pesquisar" Click="SearchClick" VerticalAlignment="Bottom" Margin="3"/>
               </Grid>
             </Border>
 
@@ -108,6 +113,8 @@
                   <Border Width="1" Height="26" Background="{DynamicResource BorderBrush}" Margin="5,5"/>
                   <Button x:Name="ProductImageButton" Content="Imagem do produto" Click="ProductImageClick" ToolTip="Vincula uma imagem da biblioteca ao produto"/>
                   <Button x:Name="FamilyImageButton" Content="Imagem da família" Click="FamilyImageClick" ToolTip="Vincula uma imagem da biblioteca à família dos itens"/>
+                  <Button x:Name="ManageSectorsButton" Content="Setores" Click="ManageSectorsClick" ToolTip="Criar, renomear, excluir e ordenar setores"/>
+                  <Button x:Name="AssignSectorButton" Content="Definir setor" Click="AssignSectorClick" ToolTip="Define o setor dos produtos marcados"/>
                   <TextBlock Text="Cópias" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondaryBrush}" Margin="5,0,0,0"/>
                   <TextBox x:Name="CopiesText" Text="1" Width="46" ToolTip="Cópias por produto"/>
                   <Button x:Name="AddToBatchButton" Style="{StaticResource PrimaryButton}" Click="AddToBatchClick" ToolTip="Adiciona uma placa por produto selecionado">
@@ -200,6 +207,7 @@
               <DataGridTextColumn Header="Validade" Binding="{Binding Item.End, StringFormat=dd/MM/yyyy, TargetNullValue='—'}" Width="95" IsReadOnly="True" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Situação" Binding="{Binding Situation}" SortMemberPath="Level" Width="125" IsReadOnly="True" ElementStyle="{StaticResource SituationText}"/>
               <DataGridTextColumn Header="Família" Binding="{Binding FamilyLabel}" SortMemberPath="Item.Family" Width="160" IsReadOnly="True" ElementStyle="{StaticResource CellText}"/>
+              <DataGridTextColumn Header="Setor" Binding="{Binding SectorLabel}" SortMemberPath="Item.SectorName" Width="140" IsReadOnly="True" ElementStyle="{StaticResource CellText}"/>
               <DataGridTextColumn Header="Imagem" Binding="{Binding ImageMark}" SortMemberPath="HasImage" Width="80" IsReadOnly="True" ElementStyle="{StaticResource CellText}"/>
             </DataGrid.Columns>
           </DataGrid>
@@ -577,6 +585,7 @@
               <DataGrid x:Name="BatchGrid" SelectionMode="Extended" MouseDoubleClick="BatchGridMouseDoubleClick" PreviewKeyDown="BatchGridKeyDown" RowStyle="{StaticResource GridRowStyle}">
                 <DataGrid.Columns>
                   <DataGridTextColumn Header="Produto" Binding="{Binding Description}" Width="*" IsReadOnly="True"/>
+                  <DataGridTextColumn Header="Setor" Binding="{Binding Sector}" Width="140" IsReadOnly="True"/>
                   <DataGridTextColumn Header="Cópias" Binding="{Binding Copies, ValidatesOnExceptions=True, UpdateSourceTrigger=LostFocus}" Width="85" MinWidth="85" ElementStyle="{StaticResource NumericCellText}"/>
                 </DataGrid.Columns>
               </DataGrid>
