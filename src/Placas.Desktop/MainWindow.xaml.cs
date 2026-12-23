@@ -60,6 +60,7 @@ public sealed class ProductRow(PriceItem item) : INotifyPropertyChanged
     public string ImageMark => HasImage ? "Produto" : !string.IsNullOrWhiteSpace(Item.FamilyImageId) ? "Família" : "";
     public string FamilyLabel => string.IsNullOrWhiteSpace(Item.Family) ? ""
         : string.IsNullOrWhiteSpace(Item.FamilyDescription) ? Item.Family! : $"{Item.Family} - {Item.FamilyDescription}";
+    public string SectorLabel => string.IsNullOrWhiteSpace(Item.SectorName) ? "Sem setor" : Item.SectorName!;
     public bool HasSub => !string.IsNullOrWhiteSpace(Item.SubDescription);
     public string Details => string.Join("\n",
         $"Arquivo: {Item.FileName}",
@@ -71,6 +72,7 @@ public sealed class ProductRow(PriceItem item) : INotifyPropertyChanged
 }
 public sealed record ImageChoice(string Id, string Name);
 public sealed record FontChoice(string Name, System.Windows.Media.FontFamily Family);
+public sealed record SectorChoice(string Label, string? Id);
 public sealed class ImageRow(ImageInfo info)
 {
     private System.Windows.Media.ImageSource? thumbnail;
@@ -98,7 +100,8 @@ public sealed class BatchRow(PriceItem item, int copies)
     public string Description => Item.Description;
 }
 public sealed class BatchDisplayRow(
-    string description, int copies, int index, PriceItem? item = null, Action<int>? copiesChanged = null) : INotifyPropertyChanged
+    string description, int copies, int index, PriceItem? item = null, Action<int>? copiesChanged = null,
+    string? sector = null, string? identity = null) : INotifyPropertyChanged
 {
     private int copies = copies;
     public string Description { get; } = description;
@@ -117,6 +120,8 @@ public sealed class BatchDisplayRow(
     }
     public int Index { get; } = index;
     public PriceItem? Item { get; } = item;
+    public string Sector { get; } = sector ?? "Sem setor";
+    public string Identity { get; } = identity ?? index.ToString(CultureInfo.InvariantCulture);
     public event PropertyChangedEventHandler? PropertyChanged;
 }
 public sealed class SpreadsheetGridRow(SpreadsheetResolvedLine resolved) : INotifyPropertyChanged
@@ -155,6 +160,8 @@ public partial class MainWindow : MetroWindow
 {
     private enum FamilyFilterKind { All, Family, Unassigned }
     private sealed record FamilyFilterOption(string Label, FamilyFilterKind Kind, string? FamilyLabel = null);
+    private enum SectorFilterKind { All, Sector, Unassigned }
+    private sealed record SectorFilterOption(string Label, SectorFilterKind Kind, string? SectorName = null);
 
     private readonly IStore store;
     private readonly BatchService batchService = new();
@@ -180,6 +187,7 @@ public partial class MainWindow : MetroWindow
     private string importReport = "Nenhuma importação realizada nesta sessão.";
     private PrintBatch? currentBatch;
     private PrintBatch? spreadsheetBatch;
+    private bool preserveBatchOrder;
     private bool darkTheme;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -231,28 +239,39 @@ public partial class MainWindow : MetroWindow
                     : values.TryGetValue("description", out desc) && !string.IsNullOrWhiteSpace(desc)
                         ? desc
                         : values.FirstOrDefault(x => x.Value.Length > 0).Value;
+                var identity = resolved[rowIndex].Key ?? $"index:{rowIndex}";
                 spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
-                    resolved[rowIndex].Copies, rowIndex, copiesChanged: copies => UpdateBatchCopies(rowIndex, copies)));
+                    resolved[rowIndex].Copies, rowIndex, copiesChanged: copies => UpdateBatchCopies(identity, copies),
+                    sector: resolved[rowIndex].SectorName, identity: identity));
             }
         }
         else
         {
-            for (var i = 0; i < basket.Count; i++)
+            var sectors = store.Sectors();
+            var ordered = basket.Select((row, index) => (row, index)).ToList();
+            if (!preserveBatchOrder)
+                ordered = ordered
+                    .OrderBy(x => SectorOrdering.Rank(x.row.Item.SectorName, sectors))
+                    .ThenBy(x => x.row.Item.Description, StringComparer.CurrentCultureIgnoreCase)
+                    .ToList();
+            for (var i = 0; i < ordered.Count; i++)
             {
-                var rowIndex = i;
-                spreadsheetRows.Add(new BatchDisplayRow(basket[rowIndex].Item.Description, basket[rowIndex].Copies, rowIndex, basket[rowIndex].Item,
-                    copies => UpdateBatchCopies(rowIndex, copies)));
+                var (row, rowIndex) = ordered[i];
+                spreadsheetRows.Add(new BatchDisplayRow(row.Item.Description, row.Copies, rowIndex, row.Item,
+                    copies => UpdateBatchCopies(row.Item.Id, copies), row.Item.SectorName, row.Item.Id));
             }
         }
         UpdateBatchCount();
     }
 
-    private void UpdateBatchCopies(int index, int copies)
+    private void UpdateBatchCopies(string identity, int copies)
     {
         if (spreadsheetBatch?.ResolvedItems is { } resolved)
         {
             var updated = resolved.ToList();
-            if (index < 0 || index >= updated.Count) throw new InvalidOperationException("A placa do lote não está mais disponível.");
+            var index = Enumerable.Range(0, updated.Count).FirstOrDefault(position =>
+                (updated[position].Key ?? $"index:{position}") == identity, -1);
+            if (index < 0) throw new InvalidOperationException("A placa do lote não está mais disponível.");
             updated[index] = updated[index] with { Copies = copies };
             if (updated.Sum(x => x.Copies) > 2000)
                 throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
@@ -260,10 +279,11 @@ public partial class MainWindow : MetroWindow
         }
         else
         {
-            if (index < 0 || index >= basket.Count) throw new InvalidOperationException("A placa do lote não está mais disponível.");
-            if (basket.Sum(x => x.Copies) - basket[index].Copies + copies > 2000)
+            var row = basket.FirstOrDefault(x => x.Item.Id == identity);
+            if (row is null) throw new InvalidOperationException("A placa do lote não está mais disponível.");
+            if (basket.Sum(x => x.Copies) - row.Copies + copies > 2000)
                 throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
-            basket[index].Copies = copies;
+            row.Copies = copies;
         }
 
         UpdateBatchCount();
@@ -271,7 +291,7 @@ public partial class MainWindow : MetroWindow
         Status.Text = "Quantidade da placa atualizada.";
         Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
         {
-            foreach (var row in BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Where(x => x.Index == index).ToList())
+            foreach (var row in BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Where(x => x.Identity == identity).ToList())
                 BatchGrid.SelectedItems.Remove(row);
         }));
     }
@@ -340,39 +360,44 @@ public partial class MainWindow : MetroWindow
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
+            ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             ProductFilterGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             SetFilterPosition(ProductSearchFilter, 0, 0);
             SetFilterPosition(ProductSourceFilter, 0, 1);
             SetFilterPosition(ProductSituationFilter, 0, 2);
             SetFilterPosition(ProductFamilyFilter, 0, 3);
-            SetFilterPosition(SearchButton, 0, 4);
+            SetFilterPosition(ProductSectorFilter, 0, 4);
+            SetFilterPosition(SearchButton, 0, 5);
             Grid.SetColumnSpan(ProductSearchFilter, 1);
         }
         else if (oneFilterColumn)
         {
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (var row = 0; row < 5; row++)
+            for (var row = 0; row < 6; row++)
                 ProductFilterGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             SetFilterPosition(ProductSearchFilter, 0, 0);
             SetFilterPosition(ProductSourceFilter, 1, 0);
             SetFilterPosition(ProductSituationFilter, 2, 0);
             SetFilterPosition(ProductFamilyFilter, 3, 0);
-            SetFilterPosition(SearchButton, 4, 0);
+            SetFilterPosition(ProductSectorFilter, 4, 0);
+            SetFilterPosition(SearchButton, 5, 0);
             Grid.SetColumnSpan(ProductSearchFilter, 1);
         }
         else
         {
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.6, GridUnitType.Star) });
             ProductFilterGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (var row = 0; row < 3; row++)
+            for (var row = 0; row < 4; row++)
                 ProductFilterGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             SetFilterPosition(ProductSearchFilter, 0, 0);
             Grid.SetColumnSpan(ProductSearchFilter, 2);
             SetFilterPosition(ProductSourceFilter, 1, 0);
             SetFilterPosition(ProductSituationFilter, 1, 1);
             SetFilterPosition(ProductFamilyFilter, 2, 0);
-            SetFilterPosition(SearchButton, 2, 1);
+            SetFilterPosition(ProductSectorFilter, 2, 1);
+            SetFilterPosition(SearchButton, 3, 0);
+            Grid.SetColumnSpan(SearchButton, 2);
         }
 
         DesignerGrid.ColumnDefinitions[0].Width = new GridLength(width < 720 ? 48 : width < 940 ? 52 : 56);
@@ -634,6 +659,106 @@ public partial class MainWindow : MetroWindow
             throw new InvalidOperationException($"A edição funciona com um item por vez e há {targets.Count} selecionados. Desmarque os outros.");
         EditProductDialog(targets[0].Item, false);
     });
+
+    private void ManageSectorsClick(object sender, RoutedEventArgs e) => Run(ManageSectorsDialog);
+
+    private void ManageSectorsDialog()
+    {
+        var window = new Window
+        {
+            Owner = this, Title = "Gerenciar setores", Width = 520, Height = 460,
+            MinWidth = 460, MinHeight = 360, WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var list = new ListBox { DisplayMemberPath = nameof(SectorInfo.Name) };
+        var name = new TextBox { Margin = new Thickness(0, 8, 0, 0) };
+        var add = new Button { Content = "Adicionar" };
+        var rename = new Button { Content = "Renomear" };
+        var remove = new Button { Content = "Excluir", Style = (Style)FindResource("DangerButton") };
+        var up = new Button { Content = "Mover para cima" };
+        var down = new Button { Content = "Mover para baixo" };
+        void RefreshList()
+        {
+            list.ItemsSource = store.Sectors();
+            if (list.Items.Count > 0) list.SelectedIndex = 0;
+        }
+        add.Click += (_, _) => Run(() =>
+        {
+            var sectors = store.Sectors();
+            store.SaveSector(new SectorInfo(Guid.NewGuid().ToString("N"), name.Text.Trim(), sectors.Count));
+            name.Clear(); RefreshList(); RefreshProducts(); RefreshBatchGrid();
+        });
+        rename.Click += (_, _) => Run(() =>
+        {
+            if (list.SelectedItem is not SectorInfo selected) throw new InvalidOperationException("Selecione um setor.");
+            store.SaveSector(selected with { Name = name.Text.Trim() });
+            name.Clear(); RefreshList(); RefreshProducts(); RefreshBatchGrid();
+        });
+        remove.Click += (_, _) => Run(() =>
+        {
+            if (list.SelectedItem is not SectorInfo selected) throw new InvalidOperationException("Selecione um setor.");
+            if (MessageBox.Show(window, $"Excluir o setor '{selected.Name}'? Os produtos ficarão sem setor.",
+                "Confirmar exclusão", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            store.DeleteSector(selected.Id);
+            RefreshList(); RefreshProducts(); RefreshBatchGrid();
+        });
+        up.Click += (_, _) => Run(() =>
+        {
+            if (list.SelectedItem is not SectorInfo selected) throw new InvalidOperationException("Selecione um setor.");
+            store.MoveSector(selected.Id, -1); RefreshList();
+            list.SelectedItem = store.Sectors().FirstOrDefault(x => x.Id == selected.Id);
+            RefreshBatchGrid();
+        });
+        down.Click += (_, _) => Run(() =>
+        {
+            if (list.SelectedItem is not SectorInfo selected) throw new InvalidOperationException("Selecione um setor.");
+            store.MoveSector(selected.Id, 1); RefreshList();
+            list.SelectedItem = store.Sectors().FirstOrDefault(x => x.Id == selected.Id);
+            RefreshBatchGrid();
+        });
+        var actions = new WrapPanel();
+        actions.Children.Add(add); actions.Children.Add(rename); actions.Children.Add(remove);
+        actions.Children.Add(up); actions.Children.Add(down);
+        var panel = new StackPanel { Margin = new Thickness(14) };
+        panel.Children.Add(new TextBlock { Text = "Nome do setor", Margin = new Thickness(0, 0, 0, 2) });
+        panel.Children.Add(name); panel.Children.Add(actions); panel.Children.Add(list);
+        window.Content = new DockPanel { Margin = new Thickness(14), Children = { panel } };
+        RefreshList();
+        window.ShowDialog();
+    }
+
+    private void AssignSectorClick(object sender, RoutedEventArgs e) => Run(() =>
+    {
+        var targets = Targets();
+        if (targets.Count == 0) throw new InvalidOperationException("Marque ou destaque ao menos um produto.");
+        var choices = new List<SectorChoice> { new("Sem setor", null) };
+        choices.AddRange(store.Sectors().Select(x => new SectorChoice(x.Name, x.Id)));
+        var window = new Window
+        {
+            Owner = this, Title = "Definir setor", Width = 420, Height = 220,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner
+        };
+        var combo = new ComboBox { ItemsSource = choices, DisplayMemberPath = nameof(SectorChoice.Label), SelectedIndex = 0 };
+        var save = new Button { Content = "Salvar", Style = (Style)FindResource("PrimaryButton") };
+        var cancel = new Button { Content = "Cancelar" };
+        cancel.Click += (_, _) => window.DialogResult = false;
+        save.Click += (_, _) => Run(() =>
+        {
+            var choice = (SectorChoice)combo.SelectedItem!;
+            var codes = targets.Select(x => x.Item.Code).Distinct().ToList();
+            store.SetProductSectorBulk(codes, choice.Id);
+            foreach (var batchRow in basket.Where(x => codes.Contains(x.Item.Code)))
+                batchRow.Item = batchRow.Item with { SectorName = choice.Id is null ? null : choice.Label };
+            RefreshProducts(); RefreshBatchGrid(); InvalidatePreview();
+            window.DialogResult = true;
+        });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        buttons.Children.Add(save); buttons.Children.Add(cancel);
+        var panel = new StackPanel { Margin = new Thickness(14) };
+        panel.Children.Add(new TextBlock { Text = $"Definir setor para {targets.Count} produto(s)", Margin = new Thickness(0, 0, 0, 8) });
+        panel.Children.Add(combo); panel.Children.Add(buttons);
+        window.Content = panel;
+        window.ShowDialog();
+    });
     private async void DeleteProductClick(object sender, RoutedEventArgs e) => await RunAsync(async () =>
     {
         var targets = Targets();
@@ -703,6 +828,17 @@ public partial class MainWindow : MetroWindow
         panel.Children.Add(new TextBlock { Text = "Regra da quantidade", Margin = new Thickness(0, 8, 0, 2) });
         var rules = new ComboBox { ItemsSource = Enum.GetValues<QuantityRule>(), SelectedItem = item.Rule };
         panel.Children.Add(rules);
+        panel.Children.Add(new TextBlock { Text = "Setor", Margin = new Thickness(0, 8, 0, 2) });
+        var sectorChoices = new List<SectorChoice> { new("Sem setor", null) };
+        sectorChoices.AddRange(store.Sectors().Select(x => new SectorChoice(x.Name, x.Id)));
+        var sector = new ComboBox
+        {
+            ItemsSource = sectorChoices,
+            DisplayMemberPath = nameof(SectorChoice.Label),
+            SelectedItem = sectorChoices.FirstOrDefault(x =>
+                string.Equals(x.Label, item.SectorName, StringComparison.CurrentCultureIgnoreCase)) ?? sectorChoices[0]
+        };
+        panel.Children.Add(sector);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
         var save = new Button { Content = "Salvar alterações" };
         var cancel = new Button { Content = "Cancelar" };
@@ -732,10 +868,17 @@ public partial class MainWindow : MetroWindow
                     Rule = (QuantityRule)rules.SelectedItem!
                 };
                 store.SaveItem(revised);
+                var selectedSector = (SectorChoice)sector.SelectedItem!;
+                store.SetProductSector(revised.DisplayCode, selectedSector.Id);
                 var familyDescription = Value("Descrição da família (opcional)");
                 if (revised.Family is { Length: > 0 } familyCode && familyDescription.Length > 0)
                     store.SaveFamily(new FamilyInfo(familyCode, familyDescription));
-                foreach (var row in basket.Where(x => x.Item.Id == item.Id)) row.Item = revised with { Code = ProductCode.Normalize(revised.DisplayCode) };
+                foreach (var row in basket.Where(x => x.Item.Id == item.Id))
+                    row.Item = revised with
+                    {
+                        Code = ProductCode.Normalize(revised.DisplayCode),
+                        SectorName = selectedSector.Id is null ? null : selectedSector.Label
+                    };
                 InvalidatePreview(); BatchGrid.Items.Refresh(); RefreshProducts();
                 window.DialogResult = true;
             }
@@ -761,11 +904,13 @@ public partial class MainWindow : MetroWindow
         products.Clear();
         ProductsGrid.ItemsSource = products;
         var previous = FamilyFilter.SelectedItem as FamilyFilterOption;
+        var previousSector = SectorFilter.SelectedItem as SectorFilterOption;
         try
         {
             var searchText = productSearchText;
             var searchSource = productSearchSource;
             var families = await Task.Run(() => store.SearchFamilies(searchText, searchSource));
+            var sectors = await Task.Run(() => store.Sectors());
             if (generation != productSearchGeneration) return;
             var allFamilies = new FamilyFilterOption("Todas as famílias", FamilyFilterKind.All);
             var options = new List<FamilyFilterOption> { allFamilies };
@@ -774,6 +919,14 @@ public partial class MainWindow : MetroWindow
             loadingFilters = true;
             FamilyFilter.ItemsSource = options;
             FamilyFilter.SelectedItem = previous is not null && options.Contains(previous) ? previous : allFamilies;
+            var allSectors = new SectorFilterOption("Todos os setores", SectorFilterKind.All);
+            var sectorOptions = new List<SectorFilterOption> { allSectors };
+            sectorOptions.AddRange(sectors.Select(sector =>
+                new SectorFilterOption(sector.Name, SectorFilterKind.Sector, sector.Name)));
+            sectorOptions.Add(new SectorFilterOption("Sem setor", SectorFilterKind.Unassigned));
+            SectorFilter.ItemsSource = sectorOptions;
+            SectorFilter.SelectedItem = previousSector is not null && sectorOptions.Contains(previousSector)
+                ? previousSector : allSectors;
             loadingFilters = false;
             ApplyProductFilters();
             await LoadProductsUntilVisibleAsync(generation);
@@ -793,7 +946,7 @@ public partial class MainWindow : MetroWindow
     }
     private void ApplyProductFilters()
     {
-        if (ProductsGrid is null || StatusFilter is null || FamilyFilter is null) return;
+        if (ProductsGrid is null || StatusFilter is null || FamilyFilter is null || SectorFilter is null) return;
         products.Clear();
         foreach (var row in allProducts.Where(MatchesProductFilters))
             products.Add(row);
@@ -803,6 +956,7 @@ public partial class MainWindow : MetroWindow
     private bool MatchesProductFilters(ProductRow row)
     {
         var family = FamilyFilter.SelectedItem as FamilyFilterOption;
+        var sector = SectorFilter.SelectedItem as SectorFilterOption;
         var matchesSituation = StatusFilter.SelectedIndex switch
         {
             1 => !row.IsExpired,
@@ -816,7 +970,13 @@ public partial class MainWindow : MetroWindow
             FamilyFilterKind.Unassigned => string.IsNullOrWhiteSpace(row.Item.Family),
             _ => string.Equals(row.FamilyLabel, family.FamilyLabel, StringComparison.CurrentCultureIgnoreCase)
         });
-        return matchesSituation && matchesFamily;
+        var matchesSector = sector is null || (sector.Kind switch
+        {
+            SectorFilterKind.All => true,
+            SectorFilterKind.Unassigned => string.IsNullOrWhiteSpace(row.Item.SectorName),
+            _ => string.Equals(row.Item.SectorName, sector.SectorName, StringComparison.CurrentCultureIgnoreCase)
+        });
+        return matchesSituation && matchesFamily && matchesSector;
     }
     private async Task LoadNextProductsPageAsync(int generation)
     {
@@ -942,6 +1102,7 @@ public partial class MainWindow : MetroWindow
     }
     private void UpsertBatch(PriceItem item, int copies)
     {
+        preserveBatchOrder = false;
         if (spreadsheetBatch is not null)
         {
             spreadsheetBatch = null;
@@ -957,6 +1118,18 @@ public partial class MainWindow : MetroWindow
         var text = intro + nl + nl + string.Join(nl, lines.Take(12).Select(x => "• " + x))
             + (lines.Count > 12 ? $"{nl}… e mais {lines.Count - 12}." : "");
         MessageBox.Show(this, text, title, MessageBoxButton.OK, MessageBoxImage.Information);
+    }
+
+    private static (string? SectorName, bool Different) SectorForMembers(
+        IReadOnlyList<PriceItem> items, IReadOnlyList<SectorInfo> sectors)
+    {
+        var names = items.Select(x => x.SectorName)
+            .Distinct(StringComparer.CurrentCultureIgnoreCase).ToList();
+        var chosen = items
+            .OrderBy(x => SectorOrdering.Rank(x.SectorName, sectors))
+            .ThenBy(x => x.Description, StringComparer.CurrentCultureIgnoreCase)
+            .First().SectorName;
+        return (chosen, names.Count > 1);
     }
 
     private void AddToBatchClick(object sender, RoutedEventArgs e) => Run(() =>
@@ -998,12 +1171,19 @@ public partial class MainWindow : MetroWindow
         var skipped = keyed.Where(x => x.Key is null)
             .Select(x => $"{x.Row.Item.DisplayCode} — {x.Row.Item.Description}: sem família nem grupo de promoção com descrição").ToList();
         var plates = new List<PriceItem>(); var used = new List<ProductRow>();
+        var sectorWarnings = new List<string>();
+        var sectors = store.Sectors();
         foreach (var group in keyed.Where(x => x.Key is not null).GroupBy(x => x.Key!))
         {
             var rows = group.Select(x => x.Row).ToList();
             try
             {
-                var plate = FamilyPlates.Build(rows.Select(x => x.Item).ToList());
+                var members = rows.Select(x => x.Item).ToList();
+                var plate = FamilyPlates.Build(members);
+                var (sectorName, different) = SectorForMembers(members, sectors);
+                plate = plate with { SectorName = sectorName };
+                if (different)
+                    sectorWarnings.Add($"{plate.Description}: setores diferentes; usada a opção que vem primeiro na ordem.");
                 if (basket.Any(b => b.Item.Code == plate.Code && b.Item.Id != plate.Id))
                     throw new InvalidOperationException("já há outra condição desta família no lote.");
                 plates.Add(plate); used.AddRange(rows);
@@ -1022,6 +1202,8 @@ public partial class MainWindow : MetroWindow
         if (skipped.Count > 0)
             ShowSkipped(plates.Count > 0 ? "Alguns itens ficaram de fora" : "Nenhuma placa de família foi criada",
                 plates.Count > 0 ? "As placas possíveis foram adicionadas. Estes itens continuam marcados:" : "Estes itens não puderam virar placa de família:", skipped);
+        if (sectorWarnings.Count > 0)
+            ShowSkipped("Setores divergentes", "As placas foram criadas usando o setor que vem primeiro na ordem:", sectorWarnings);
     });
 
     private void AddGroupsToBatchClick(object sender, RoutedEventArgs e) => Run(() =>
@@ -1036,12 +1218,19 @@ public partial class MainWindow : MetroWindow
             .Select(x => $"{x.Row.Item.DisplayCode} — {x.Row.Item.Description}: não pertence a um grupo de promoção").ToList();
         var plates = new List<PriceItem>();
         var used = new List<ProductRow>();
+        var sectorWarnings = new List<string>();
+        var sectors = store.Sectors();
         foreach (var group in keyed.Where(x => x.Key is not null).GroupBy(x => x.Key!))
         {
             var rows = group.Select(x => x.Row).ToList();
             try
             {
-                var plate = GroupPlates.Build(rows.Select(x => x.Item).ToList());
+                var members = rows.Select(x => x.Item).ToList();
+                var plate = GroupPlates.Build(members);
+                var (sectorName, different) = SectorForMembers(members, sectors);
+                plate = plate with { SectorName = sectorName };
+                if (different)
+                    sectorWarnings.Add($"{plate.Description}: setores diferentes; usada a opção que vem primeiro na ordem.");
                 if (basket.Any(b => b.Item.Code == plate.Code && b.Item.Id != plate.Id))
                  throw new InvalidOperationException("já há outra condição deste grupo no lote.");
                 plates.Add(plate);
@@ -1059,6 +1248,8 @@ public partial class MainWindow : MetroWindow
         if (skipped.Count > 0)
             ShowSkipped(plates.Count > 0 ? "Alguns grupos ficaram de fora" : "Nenhuma placa de grupo foi criada",
                 plates.Count > 0 ? "As placas possíveis foram adicionadas. Estes itens continuam marcados:" : "Estes itens não puderam virar placa de grupo:", skipped);
+        if (sectorWarnings.Count > 0)
+            ShowSkipped("Setores divergentes", "As placas foram criadas usando o setor que vem primeiro na ordem:", sectorWarnings);
     });
 
     private void RefreshTemplates(string? selectedId = null)
@@ -1521,7 +1712,8 @@ public partial class MainWindow : MetroWindow
             throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
         var template = BatchTemplateBox.SelectedItem as PlateTemplate ?? throw new InvalidOperationException("Salve e selecione um layout.");
         var date = SaleDate.SelectedDate ?? throw new InvalidOperationException("Escolha a data de venda.");
-        return batchService.Create(basket.Select(x => new PrintItem(x.Item, x.Copies)), template, DateOnly.FromDateTime(date));
+        return batchService.Create(basket.Select(x => new PrintItem(x.Item, x.Copies)), template,
+            DateOnly.FromDateTime(date), preserveBatchOrder ? null : store.Sectors());
     }
     private PrintBatch BuildCurrentBatch()
     {
@@ -2064,7 +2256,9 @@ public partial class MainWindow : MetroWindow
                 .Where(item => item.index >= firstDataRow && item.cells.Any(value => !string.IsNullOrWhiteSpace(SpreadsheetMapper.CellText(value))))
                 .Select(item => new SpreadsheetLine(item.index + 1, item.cells)).ToList();
             lineIndex = 0;
-            activeFields = selectedTemplate is null ? [] : PlateRules.FieldsUsed(selectedTemplate).ToList();
+            activeFields = selectedTemplate is null
+                ? ["setor"]
+                : PlateRules.FieldsUsed(selectedTemplate).Append("setor").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             loading = false;
             buildFieldControls();
         }
@@ -2125,7 +2319,9 @@ public partial class MainWindow : MetroWindow
         layout.SelectionChanged += (_, _) =>
         {
             selectedTemplate = layout.SelectedItem as PlateTemplate;
-            activeFields = selectedTemplate is null ? [] : PlateRules.FieldsUsed(selectedTemplate).ToList();
+            activeFields = selectedTemplate is null
+                ? ["setor"]
+                : PlateRules.FieldsUsed(selectedTemplate).Append("setor").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (data is not null) buildFieldControls();
         };
         copiesMode.SelectionChanged += (_, _) =>
@@ -2164,8 +2360,12 @@ public partial class MainWindow : MetroWindow
             try
             {
                 if (selectedTemplate is null) throw new InvalidOperationException("Selecione um layout.");
+                var sectorMapped = fieldControls.TryGetValue("setor", out var sectorControl)
+                    && SelectedColumn(sectorControl.Column) >= 0;
                 var selected = resultRows.Where(x => x.Selected && x.IsValid).Select(x =>
-                    new SpreadsheetPlateRow(x.SourceRow, x.Resolved.Values, x.Copies, [])).ToList();
+                    new SpreadsheetPlateRow(x.SourceRow, x.Resolved.Values, x.Copies, [],
+                        x.Resolved.Values.TryGetValue("setor", out var sector) ? sector : null,
+                        sectorMapped)).ToList();
                 if (selected.Count == 0) throw new InvalidOperationException("Selecione ao menos uma linha válida.");
                 if (selected.Sum(x => x.Copies) > 2000) throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
                 foreach (var row in resultRows.Where(x => x.Selected && x.IsValid))
@@ -2186,7 +2386,8 @@ public partial class MainWindow : MetroWindow
                 }
                 if (remember.IsChecked == true) SaveRememberedMap();
                 var batch = batchService.CreateSpreadsheet(selected, selectedTemplate, SaleDate.SelectedDate is { } date
-                    ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today));
+                    ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today),
+                    store.Sectors(), sectorMapped);
                 spreadsheetBatch = batch;
                 basket.Clear();
                 RefreshBatchGrid();
@@ -2223,7 +2424,8 @@ public partial class MainWindow : MetroWindow
         if (layout.SelectedItem is PlateTemplate initialTemplate)
         {
             selectedTemplate = initialTemplate;
-            activeFields = PlateRules.FieldsUsed(initialTemplate).ToList();
+            activeFields = PlateRules.FieldsUsed(initialTemplate).Append("setor")
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
         var result = window.ShowDialog();
         if (result == true) PrintClick(this, new RoutedEventArgs());
@@ -2245,6 +2447,7 @@ public partial class MainWindow : MetroWindow
             "subdescricao" => "Subdescrição",
             "familia" => "Família",
             "descricao_familia" => "Descrição da família",
+            "setor" => "Setor",
             "inicio_curto" => "Início (curto)",
             "validade_curta" => "Validade (curta)",
             _ => field
@@ -2322,19 +2525,20 @@ public partial class MainWindow : MetroWindow
     {
         if (spreadsheetBatch?.ResolvedItems is { } resolved)
         {
-            var indexes = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Select(x => x.Index).ToHashSet();
-            if (indexes.Count == 0) { Status.Text = "Destaque as placas da planilha que deseja remover (Ctrl/Shift+clique para várias)."; return; }
-            var remaining = resolved.Where((_, index) => !indexes.Contains(index)).ToList();
+            var spreadsheetIdentities = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().Select(x => x.Identity).ToHashSet();
+            if (spreadsheetIdentities.Count == 0) { Status.Text = "Destaque as placas da planilha que deseja remover (Ctrl/Shift+clique para várias)."; return; }
+            var remaining = resolved.Where((item, index) =>
+                !spreadsheetIdentities.Contains(item.Key ?? $"index:{index}")).ToList();
             spreadsheetBatch = spreadsheetBatch with { ResolvedItems = remaining };
             RefreshBatchGrid();
             InvalidatePreview();
-            Status.Text = $"{indexes.Count} placa(s) removida(s) da planilha; restam {remaining.Sum(x => x.Copies)}.";
+            Status.Text = $"{spreadsheetIdentities.Count} placa(s) removida(s) da planilha; restam {remaining.Sum(x => x.Copies)}.";
             return;
         }
         var rows = BatchGrid.SelectedItems.OfType<BatchDisplayRow>().ToList();
         if (rows.Count == 0) { Status.Text = "Destaque os itens do lote que deseja remover (Ctrl/Shift+clique para vários)."; return; }
-        var manualIndexes = rows.Select(x => x.Index).ToHashSet();
-        foreach (var row in basket.Where((_, index) => manualIndexes.Contains(index)).ToList()) basket.Remove(row);
+        var manualIdentities = rows.Select(x => x.Identity).ToHashSet();
+        foreach (var row in basket.Where(x => manualIdentities.Contains(x.Item.Id)).ToList()) basket.Remove(row);
         InvalidatePreview();
         Status.Text = $"{rows.Count} item(ns) removido(s) do lote; restam {basket.Count}.";
     }
@@ -2461,6 +2665,7 @@ public partial class MainWindow : MetroWindow
             MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         basket.Clear();
         spreadsheetBatch = null;
+        preserveBatchOrder = false;
         RefreshBatchGrid();
         InvalidatePreview();
     }
@@ -2489,6 +2694,7 @@ public partial class MainWindow : MetroWindow
         if (basket.Count > 0 && MessageBox.Show(this, "Substituir os itens do lote atual?", "Carregar histórico", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         basket.Clear();
         spreadsheetBatch = null;
+        preserveBatchOrder = true;
         if (history.Batch.BatchType == "spreadsheet")
         {
             if (history.Batch.ResolvedItems is null)

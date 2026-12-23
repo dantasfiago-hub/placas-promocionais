@@ -136,6 +136,125 @@ public class CoreTests
         Assert.Equal("0", ProductCode.Normalize("000"));
         Assert.Throws<FormatException>(() => ProductCode.Normalize("12A"));
     }
+
+    [Fact] public void SectorOrderUsesRegisteredOrderThenDescriptionAndUnassignedLast()
+    {
+        var sectors = new List<SectorInfo>
+        {
+            new("b", "Bebidas", 0),
+            new("m", "Mercearia", 1)
+        };
+        var items = new[]
+        {
+            new PrintItem(Item() with { Id = "m2", Code = "2", DisplayCode = "2", Description = "Z", SectorName = "Mercearia" }, 1),
+            new PrintItem(Item() with { Id = "u", Code = "3", DisplayCode = "3", Description = "A", SectorName = null }, 1),
+            new PrintItem(Item() with { Id = "b2", Code = "4", DisplayCode = "4", Description = "B", SectorName = "Bebidas" }, 1),
+            new PrintItem(Item() with { Id = "b1", Code = "5", DisplayCode = "5", Description = "A", SectorName = "Bebidas" }, 1),
+            new PrintItem(Item() with { Id = "x", Code = "6", DisplayCode = "6", Description = "X", SectorName = "Desconhecido" }, 1)
+        };
+        var batch = new BatchService().Create(items, PlateTemplate.Default(), Date, sectors);
+        Assert.Equal(["b1", "b2", "m2", "x", "u"], batch.Items.Select(x => x.Product.Id));
+    }
+
+    [Fact] public void SpreadsheetSectorSortIsOptionalAndUnknownSectorGoesBeforeUnassigned()
+    {
+        var sectors = new List<SectorInfo> { new("b", "Bebidas", 0), new("m", "Mercearia", 1) };
+        var rows = new[]
+        {
+            new SpreadsheetPlateRow(1, new Dictionary<string,string> { ["descricao"] = "Z", ["setor"] = "Mercearia" }, 1, [], "Mercearia", true),
+            new SpreadsheetPlateRow(2, new Dictionary<string,string> { ["descricao"] = "A", ["setor"] = "Bebidas" }, 1, [], "Bebidas", true),
+            new SpreadsheetPlateRow(3, new Dictionary<string,string> { ["descricao"] = "X", ["setor"] = "Desconhecido" }, 1, [], "Desconhecido", true),
+            new SpreadsheetPlateRow(4, new Dictionary<string,string> { ["descricao"] = "Sem setor" }, 1, [], null, true)
+        };
+        var sorted = new BatchService().CreateSpreadsheet(rows, PlateTemplate.Default(), Date, sectors, true);
+        Assert.Equal(["A", "Z", "X", "Sem setor"], sorted.ResolvedItems!.Select(x => x.Values["descricao"]));
+
+        var preserved = new BatchService().CreateSpreadsheet(rows, PlateTemplate.Default(), Date, sectors, false);
+        Assert.Equal(["Z", "A", "X", "Sem setor"], preserved.ResolvedItems!.Select(x => x.Values["descricao"]));
+    }
+
+    [Fact] public void SectorAssignmentPersistsAcrossReimportAndDeleteLeavesUnassigned()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new SqliteStore(Path.Combine(dir, "test.db"));
+            store.SaveSector(new SectorInfo("mercearia", "Mercearia", 0));
+            store.Import(new ImportBatch("h1", "a.xlsx", [Item() with { Id = "offer:1" }], []));
+            store.SetProductSector("000001", "mercearia");
+            store.Import(new ImportBatch("h2", "b.xlsx",
+                [Item() with { Id = "offer:2", Price = 6.99m }], []));
+
+            Assert.Equal("Mercearia", Assert.Single(store.Search("000001", null), x => x.Id == "offer:2").SectorName);
+            store.DeleteSector("mercearia");
+            Assert.Null(Assert.Single(store.Search("000001", null), x => x.Id == "offer:2").SectorName);
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
+
+    [Fact] public void SectorNamesAreUniqueAndMoveChangesOrder()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var store = new SqliteStore(Path.Combine(dir, "test.db"));
+            store.SaveSector(new SectorInfo("a", "Bebidas", 0));
+            store.SaveSector(new SectorInfo("b", "Mercearia", 1));
+            Assert.Throws<InvalidOperationException>(() =>
+                store.SaveSector(new SectorInfo("c", "bebidas", 2)));
+            store.MoveSector("b", -1);
+            Assert.Equal(["b", "a"], store.Sectors().Select(x => x.Id));
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
+
+    [Fact] public void V3MigrationPreservesProductsLayoutsAndHistory()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "test.db");
+        try
+        {
+            var store = new SqliteStore(path);
+            store.Import(new ImportBatch("h", "a.xlsx", [Item()], []));
+            var batch = new BatchService().Create([new(Item(), 1)], PlateTemplate.Default(), Date);
+            store.SaveHistory(batch, "Teste", "migração");
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+            using (var db = new Microsoft.Data.Sqlite.SqliteConnection(
+                new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path }.ToString()))
+            {
+                db.Open();
+                using var command = db.CreateCommand();
+                command.CommandText = """
+                    DROP TABLE product_sectors;
+                    DROP TABLE sectors;
+                    PRAGMA user_version=2;
+                    """;
+                command.ExecuteNonQuery();
+            }
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+            var migrated = new SqliteStore(path);
+            Assert.Equal(3, GetUserVersion(path));
+            Assert.Equal("Produto teste", Assert.Single(migrated.Search("000001", null)).Description);
+            Assert.NotEmpty(migrated.Templates());
+            Assert.Single(migrated.History());
+        }
+        finally { Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools(); Directory.Delete(dir, true); }
+    }
+
+    private static int GetUserVersion(string path)
+    {
+        using var db = new Microsoft.Data.Sqlite.SqliteConnection(
+            new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder { DataSource = path }.ToString());
+        db.Open();
+        using var command = db.CreateCommand();
+        command.CommandText = "PRAGMA user_version";
+        return Convert.ToInt32(command.ExecuteScalar());
+    }
     [Fact] public void ParsesHierarchyAndDoesNotTreatGroupAsProduct()
     {
         object?[][] rows = [
