@@ -584,6 +584,14 @@
             <Grid Margin="0,0,8,0">
               <DataGrid x:Name="BatchGrid" SelectionMode="Extended" MouseDoubleClick="BatchGridMouseDoubleClick" PreviewKeyDown="BatchGridKeyDown" RowStyle="{StaticResource GridRowStyle}">
                 <DataGrid.Columns>
+                  <DataGridTemplateColumn Width="45" CanUserSort="False">
+                    <DataGridTemplateColumn.Header>
+                      <CheckBox IsThreeState="False" Click="MarkAllPlatesClick" ToolTip="Marcar ou desmarcar todas para impressão"/>
+                    </DataGridTemplateColumn.Header>
+                    <DataGridTemplateColumn.CellTemplate>
+                      <DataTemplate><CheckBox IsChecked="{Binding Print, UpdateSourceTrigger=PropertyChanged}" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="Incluir na impressão"/></DataTemplate>
+                    </DataGridTemplateColumn.CellTemplate>
+                  </DataGridTemplateColumn>
                   <DataGridTextColumn Header="Produto" Binding="{Binding Description}" Width="*" IsReadOnly="True"/>
                   <DataGridTextColumn Header="Setor" Binding="{Binding Sector}" Width="140" IsReadOnly="True"/>
                   <DataGridTextColumn Header="Cópias" Binding="{Binding Copies, ValidatesOnExceptions=True, UpdateSourceTrigger=LostFocus}" Width="85" MinWidth="85" ElementStyle="{StaticResource NumericCellText}"/>

@@ -97,13 +97,27 @@ public sealed class BatchRow(PriceItem item, int copies)
 {
     public PriceItem Item { get; set; } = item;
     public int Copies { get; set; } = copies;
+    public bool Print { get; set; } = true;
     public string Description => Item.Description;
 }
 public sealed class BatchDisplayRow(
     string description, int copies, int index, PriceItem? item = null, Action<int>? copiesChanged = null,
-    string? sector = null, string? identity = null) : INotifyPropertyChanged
+    string? sector = null, string? identity = null, bool print = true,
+    Action<bool>? printChanged = null) : INotifyPropertyChanged
 {
     private int copies = copies;
+    private bool print = print;
+    public bool Print
+    {
+        get => print;
+        set
+        {
+            if (value == print) return;
+            print = value;
+            printChanged?.Invoke(value);
+            PropertyChanged?.Invoke(this, new(nameof(Print)));
+        }
+    }
     public string Description { get; } = description;
     public int Copies
     {
@@ -188,6 +202,8 @@ public partial class MainWindow : MetroWindow
     private PrintBatch? currentBatch;
     private PrintBatch? spreadsheetBatch;
     private bool preserveBatchOrder;
+    // Placas de planilha desmarcadas. A referência de Values se mantém quando as cópias mudam.
+    private readonly HashSet<IReadOnlyDictionary<string, string>> unmarkedPlates = new(ReferenceEqualityComparer.Instance);
     private bool darkTheme;
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
@@ -242,7 +258,13 @@ public partial class MainWindow : MetroWindow
                 var identity = resolved[rowIndex].Key ?? $"index:{rowIndex}";
                 spreadsheetRows.Add(new BatchDisplayRow(string.IsNullOrWhiteSpace(description) ? $"Placa {i + 1}" : description,
                     resolved[rowIndex].Copies, rowIndex, copiesChanged: copies => UpdateBatchCopies(identity, copies),
-                    sector: resolved[rowIndex].SectorName, identity: identity));
+                    sector: resolved[rowIndex].SectorName, identity: identity,
+                    print: !unmarkedPlates.Contains(resolved[rowIndex].Values),
+                    printChanged: print =>
+                    {
+                        if (print) unmarkedPlates.Remove(values); else unmarkedPlates.Add(values);
+                        PrintSelectionChanged();
+                    }));
             }
         }
         else
@@ -258,10 +280,36 @@ public partial class MainWindow : MetroWindow
             {
                 var (row, rowIndex) = ordered[i];
                 spreadsheetRows.Add(new BatchDisplayRow(row.Item.Description, row.Copies, rowIndex, row.Item,
-                    copies => UpdateBatchCopies(row.Item.Id, copies), row.Item.SectorName, row.Item.Id));
+                    copies => UpdateBatchCopies(row.Item.Id, copies), sector: row.Item.SectorName,
+                    identity: row.Item.Id, print: row.Print,
+                    printChanged: print => { row.Print = print; PrintSelectionChanged(); }));
             }
         }
         UpdateBatchCount();
+        UpdatePrintHeader();
+    }
+
+    private void UpdatePrintHeader()
+    {
+        if (BatchGrid.Columns[0].Header is not CheckBox header) return;
+        var marked = spreadsheetRows.Count(x => x.Print);
+        header.IsChecked = marked == 0 ? false : marked == spreadsheetRows.Count ? true : null;
+    }
+
+    private void PrintSelectionChanged()
+    {
+        UpdatePrintHeader();
+        InvalidatePreview();
+        var plates = spreadsheetRows.Where(x => x.Print).Sum(x => x.Copies);
+        Status.Text = $"{plates} de {spreadsheetRows.Sum(x => x.Copies)} placas marcadas para impressão.";
+    }
+
+    private void MarkAllPlatesClick(object sender, RoutedEventArgs e)
+    {
+        // Parcialmente marcado ou vazio: marca todas. Tudo marcado: desmarca todas.
+        var mark = spreadsheetRows.Any(x => !x.Print);
+        foreach (var row in spreadsheetRows) row.Print = mark;
+        UpdatePrintHeader();
     }
 
     private void UpdateBatchCopies(string identity, int copies)
@@ -1718,7 +1766,13 @@ public partial class MainWindow : MetroWindow
             throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
         var template = BatchTemplateBox.SelectedItem as PlateTemplate ?? throw new InvalidOperationException("Salve e selecione um layout.");
         var date = SaleDate.SelectedDate ?? throw new InvalidOperationException("Escolha a data de venda.");
-        return batchService.Create(basket.Select(x => new PrintItem(x.Item, x.Copies)), template,
+        var marked = basket.Where(x => x.Print).ToList();
+        if (marked.Count == 0) throw new InvalidOperationException("Marque ao menos uma placa para imprimir.");
+        if (marked.Any(x => x.Copies is < 1 or > 500))
+            throw new InvalidOperationException("Use de 1 a 500 cópias por placa.");
+        if (marked.Sum(x => x.Copies) > 2000)
+            throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+        return batchService.Create(marked.Select(x => new PrintItem(x.Item, x.Copies)), template,
             DateOnly.FromDateTime(date), preserveBatchOrder ? null : store.Sectors());
     }
     private PrintBatch BuildCurrentBatch()
@@ -1732,6 +1786,13 @@ public partial class MainWindow : MetroWindow
                 throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
         }
         var batch = spreadsheetBatch ?? BuildBatch();
+        if (spreadsheetBatch?.ResolvedItems is { } all)
+        {
+            var marked = all.Where(x => !unmarkedPlates.Contains(x.Values)).ToList();
+            if (marked.Count == 0) throw new InvalidOperationException("Marque ao menos uma placa para imprimir.");
+            // Id novo: o histórico não regrava o conteúdo de um Id existente.
+            batch = spreadsheetBatch with { Id = Guid.NewGuid().ToString("N"), CreatedAt = DateTimeOffset.Now, ResolvedItems = marked };
+        }
         foreach (var element in batch.Template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
         {
             var plates = batch.BatchType == "spreadsheet" && batch.ResolvedItems is not null
@@ -2682,6 +2743,8 @@ public partial class MainWindow : MetroWindow
     }
     private void BatchGridMouseDoubleClick(object sender, MouseButtonEventArgs e)
     {
+        // Cliques rápidos na caixa de marcação não devem abrir o editor de descrição.
+        if (BatchGrid.CurrentCell.Column == BatchGrid.Columns[0]) return;
         if (e.OriginalSource is not DependencyObject source
             || ItemsControl.ContainerFromElement(BatchGrid, source) is not DataGridRow rowContainer
             || BatchGrid.ItemContainerGenerator.ItemFromContainer(rowContainer) is not BatchDisplayRow row)

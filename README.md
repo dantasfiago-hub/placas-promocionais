@@ -11,7 +11,7 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 5. Pesquise os produtos, marque a primeira coluna e clique em **Adicionar marcados ao lote**. Você pode repetir a pesquisa e adicionar mais itens sem perder o lote.
 6. Em **Produtos**, use **Setores** para cadastrar, renomear, excluir e ordenar setores. Use **Definir setor** para atribuir um setor aos produtos marcados ou selecione o setor na edição de um produto. O setor pertence ao código normalizado e vale para catálogo, ofertas e promoções.
 7. Em **Layouts salvos**, ajuste textos, campos, posição, dimensões, cores e fontes. Clique em **Salvar layout**.
-8. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item.
+8. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item. Para imprimir só parte do lote, deixe marcadas apenas as placas desejadas (a caixa no cabeçalho marca ou desmarca todas).
 9. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
 
 ### Criação em massa por planilha
