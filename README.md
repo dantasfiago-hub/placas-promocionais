@@ -10,7 +10,7 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 4. Confira os totais e confirme a importação dos registros válidos. Linhas rejeitadas aparecem no relatório.
 5. Pesquise os produtos, marque a primeira coluna e clique em **Adicionar marcados ao lote**. Você pode repetir a pesquisa e adicionar mais itens sem perder o lote.
 6. Em **Layouts salvos**, ajuste textos, campos, posição, dimensões, cores e fontes. Clique em **Salvar layout**.
-7. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item.
+7. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item. Para imprimir só parte do lote, deixe marcadas apenas as placas desejadas (a caixa no cabeçalho marca ou desmarca todas).
 8. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
 
 ### Criação em massa por planilha
