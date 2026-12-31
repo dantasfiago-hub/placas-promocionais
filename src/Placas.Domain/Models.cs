@@ -80,8 +80,52 @@ public sealed record ResolvedPlateItem(
 public sealed record PrintBatch(string Id, DateTimeOffset CreatedAt, DateOnly SaleDate,
     PlateTemplate Template, List<PrintItem> Items,
     string BatchType = "catalog",
-    List<ResolvedPlateItem>? ResolvedItems = null);
+    List<ResolvedPlateItem>? ResolvedItems = null,
+    string? OfferTitle = null)
+{
+    // Uma reimpressão deve ter sua própria entrada, mesmo ao carregar uma planilha do histórico.
+    public PrintBatch ForSubmission(DateTimeOffset sentAt) =>
+        this with { Id = Guid.NewGuid().ToString("N"), CreatedAt = sentAt };
+
+    public IEnumerable<(PlateData Data, int Copies)> Plates()
+    {
+        var fields = new BatchFields(Template, CreatedAt, OfferTitle);
+        if (BatchType == "spreadsheet" && ResolvedItems is not null)
+            return ResolvedItems.Select(row => (fields.ForRow(row.Values), row.Copies));
+        return Items.Select(item => (fields.ForProduct(item.Product), item.Copies));
+    }
+}
 public sealed record HistoryEntry(string Id, string CreatedAt, string Status, string Detail, PrintBatch Batch);
+
+public sealed class BatchFields
+{
+    private readonly Dictionary<string, string> values = new(StringComparer.OrdinalIgnoreCase);
+
+    public BatchFields(PlateTemplate template, DateTimeOffset instant, string? offerTitle)
+    {
+        foreach (var field in PlateRules.FieldsUsed(template).Where(field => PlateRules.IsBatchField(template, field)))
+            values[field] = field.ToLowerInvariant() switch
+            {
+                "titulo_oferta" => offerTitle ?? "",
+                "data_impressao" => instant.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
+                "hora_impressao" => instant.ToString("HH:mm", CultureInfo.InvariantCulture),
+                _ => throw new InvalidOperationException($"Campo de lote desconhecido: {field}")
+            };
+    }
+
+    public PlateData ForProduct(PriceItem item) =>
+        Merge(PlateData.CatalogValues(item), item.ImageId, item.FamilyImageId);
+
+    // A seleção para impressão usa a identidade do dicionário original da linha.
+    public PlateData ForRow(IReadOnlyDictionary<string, string> row) =>
+        Merge(new Dictionary<string, string>(row, StringComparer.OrdinalIgnoreCase));
+
+    private PlateData Merge(Dictionary<string, string> target, string? imageId = null, string? familyImageId = null)
+    {
+        foreach (var (field, value) in values) target[field] = value;
+        return new PlateData(target, imageId, familyImageId);
+    }
+}
 
 public sealed class PlateData
 {
@@ -103,7 +147,9 @@ public sealed class PlateData
     public IReadOnlyDictionary<string, string> Snapshot() =>
         new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase);
 
-    public static PlateData Catalog(PriceItem item)
+    public static PlateData Catalog(PriceItem item) => new(CatalogValues(item), item.ImageId, item.FamilyImageId);
+
+    internal static Dictionary<string, string> CatalogValues(PriceItem item)
     {
         var pt = CultureInfo.GetCultureInfo("pt-BR");
         var condition = item.Quantity <= 1 ? "" : item.Rule switch
@@ -112,7 +158,7 @@ public sealed class PlateData
             QuantityRule.UnitPrice => $"Preço por unidade na compra de {item.Quantity.ToString("0.##", pt)}",
             _ => "CONDIÇÃO NÃO CONFIRMADA"
         };
-        return new PlateData(new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["descricao"] = item.Description,
             ["codigo"] = item.DisplayCode,
@@ -127,7 +173,7 @@ public sealed class PlateData
             ["descricao_familia"] = item.FamilyDescription ?? "",
             ["inicio_curto"] = item.Start?.ToString("dd/MM") ?? "",
             ["validade_curta"] = item.End?.ToString("dd/MM") ?? ""
-        }, item.ImageId, item.FamilyImageId);
+        };
     }
 }
 
@@ -349,7 +395,22 @@ public sealed class PlateTemplate
 public static class PlateRules
 {
     private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
-    public static readonly string[] Tokens = ["descricao", "codigo", "preco", "preco_normal","inicio", "validade", "condicao","quantidade","familia","subdescricao","descricao_familia","inicio_curto","validade_curta"];
+    public static readonly string[] BatchTokens = ["titulo_oferta", "data_impressao", "hora_impressao"];
+    public static readonly string[] Tokens = ["descricao", "codigo", "preco", "preco_normal", "inicio",
+        "validade", "condicao", "quantidade", "familia", "subdescricao", "descricao_familia",
+        "inicio_curto", "validade_curta", .. BatchTokens];
+    public static bool IsBatchField(PlateTemplate template, string field) =>
+        BatchTokens.Contains(field, StringComparer.OrdinalIgnoreCase)
+        && !(template.CustomFields ?? []).Any(name => string.Equals(name?.Trim(), field, StringComparison.OrdinalIgnoreCase));
+    public static bool UsesOfferTitle(PlateTemplate template) =>
+        IsBatchField(template, "titulo_oferta") && FieldsUsed(template).Contains("titulo_oferta", StringComparer.OrdinalIgnoreCase);
+    public static string? OfferTitleFor(PlateTemplate template, string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title) || !UsesOfferTitle(template)) return null;
+        title = title.Trim();
+        if (title.Length > 40) throw new InvalidOperationException("Use até 40 caracteres no tipo de oferta/promoção.");
+        return title;
+    }
     public static IReadOnlySet<string> AllowedFields(PlateTemplate template) =>
         new HashSet<string>(Tokens.Concat(template.CustomFields ?? []).Where(x => !string.IsNullOrWhiteSpace(x))
             .Select(x => x.Trim()), StringComparer.OrdinalIgnoreCase);
@@ -423,10 +484,7 @@ public static class PlateRules
 
     public static string Resolve(string text, PlateData data)
     {
-        var result = text;
-        foreach (Match match in Regex.Matches(text, @"\{([^{}]+)\}"))
-            result = result.Replace(match.Value, data.Get(match.Groups[1].Value));
-        return result;
+        return Regex.Replace(text, @"\{([^{}]+)\}", match => data.Get(match.Groups[1].Value));
     }
 
     public static bool TextFitsInElement(PlateElement element, string text)

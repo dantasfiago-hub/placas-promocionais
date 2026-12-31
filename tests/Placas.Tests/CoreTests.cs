@@ -849,12 +849,58 @@ public class CoreTests
         Assert.True(copy.IsImage); Assert.Equal("abc", copy.ImageId);
     }
 
-    [Fact] public void DocumentRendersFixedAndCatalogImages()
+    [Fact] public void DocumentRendersFixedAndCatalogImages() => RunOnSta(VerifyDocumentRendersFixedAndCatalogImages);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DocumentUsesBatchFieldsOnAllPagesAndChecksMinimumFontSize(bool spreadsheet) => RunOnSta(() =>
+    {
+        var template = new PlateTemplate
+        {
+            Elements = [
+                new() { Text = "{titulo_oferta}", Width = 80, Height = 10, FontSize = 48, MinFontSize = 9 },
+                new() { Text = "{data_impressao} {hora_impressao}", Width = 80, Height = 10, FontSize = 12, Y = 55 },
+                new() { Text = "{data_impressao} {hora_impressao}", Width = 80, Height = 10, FontSize = 12, Y = 70,
+                    Bold = false, TextStyles = [new() { Start = 0, Length = 16, Bold = true }] }
+            ]
+        };
+        var service = new BatchService();
+        var batch = spreadsheet
+            ? service.CreateSpreadsheet([new(1, new Dictionary<string, string>(), 5, [])], template, Date, offerTitle: "Feira")
+            : service.Create([new(Item(), 5)], template, Date, offerTitle: "Feira");
+        batch = batch.ForSubmission(new DateTimeOffset(2027, 2, 3, 4, 5, 0, TimeSpan.FromHours(-3)));
+        var renderer = new PlateRenderer();
+        var document = renderer.Document(batch, 210, 297, 0, 0, false);
+        Assert.Equal(2, document.Pages.Count);
+        var plates = document.Pages.SelectMany(page => page.Child.Children.OfType<Canvas>()).ToList();
+        Assert.Equal(5, plates.Count);
+        foreach (var plate in plates)
+        {
+            var texts = plate.Children.OfType<Border>().Select(box => Assert.IsType<TextBlock>(box.Child)).ToList();
+            Assert.Equal("Feira", texts[0].Text);
+            Assert.InRange(texts[0].FontSize, 9, 47);
+            Assert.Equal("03/02/2027 04:05", texts[1].Text);
+            var runs = texts[2].Inlines.OfType<System.Windows.Documents.Run>().ToList();
+            Assert.Equal("03/02/2027 04:05", string.Concat(runs.Select(run => run.Text)));
+            Assert.Equal(System.Windows.FontWeights.Bold, Assert.Single(runs, run => run.Text == "03/02/2027").FontWeight);
+            Assert.Equal(System.Windows.FontWeights.Normal, Assert.Single(runs, run => run.Text == "04:05").FontWeight);
+            texts[2].Measure(new System.Windows.Size(texts[2].Width, double.PositiveInfinity));
+            Assert.True(texts[2].DesiredSize.Height > 0);
+        }
+        var blank = batch with { OfferTitle = null };
+        Assert.Null(renderer.Element(batch.Template.Elements[0], Assert.Single(blank.Plates()).Data));
+        batch.Template.Elements[0].Height = 1;
+        var error = Assert.Throws<InvalidOperationException>(() => renderer.Document(batch, 210, 297, 0, 0, false));
+        Assert.Contains("não cabe", error.Message);
+    });
+
+    private static void RunOnSta(Action verify)
     {
         Exception? failure = null;
         var thread = new Thread(() =>
         {
-            try { VerifyDocumentRendersFixedAndCatalogImages(); }
+            try { verify(); }
             catch (Exception ex) { failure = ex; }
         });
         thread.SetApartmentState(ApartmentState.STA);
@@ -1377,6 +1423,7 @@ public class CoreTests
         var old = System.Text.Json.JsonSerializer.Deserialize<PrintBatch>(oldJson)!;
         Assert.Equal("catalog", old.BatchType);
         Assert.Null(old.ResolvedItems);
+        Assert.Null(old.OfferTitle);
     }
 
     [Fact] public void CsvReaderRenamesHeadersAndSkipsEmptyRows()

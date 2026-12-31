@@ -14,11 +14,22 @@ Aplicativo desktop Windows, offline, para importar relatórios do VR Master, sal
 8. Em **Lote e impressão**, escolha o layout, a data de venda e o papel. Ajuste cópias por item. Para imprimir só parte do lote, deixe marcadas apenas as placas desejadas (a caixa no cabeçalho marca ou desmarca todas).
 9. Gere a prévia. Clique em **Imprimir / PDF**, selecione a impressora, confira a prévia final e confirme o envio.
 
+### Título, subdescrição e horário do lote
+
+Em **Layouts salvos**, use o menu de campos para criar uma caixa ou **Inserir campo…** para incluir um campo no texto selecionado. Salve o layout e selecione-o em **Lote e impressão**.
+
+- **Tipo de oferta/promoção (opcional)** aceita até 40 caracteres e vale para todas as placas marcadas. O layout precisa usar `{titulo_oferta}` para habilitar a caixa. Se ficar vazia, o campo sai em branco. **Limpar lote** apaga o título.
+- Selecione uma placa e clique em **Editar descrição** ou dê duplo clique na linha. A **Subdescrição (opcional)** de um produto é salva no cadastro e no lote. Reimportar relatórios do mesmo código preserva a edição, inclusive se você apagou o texto. Em placas de família ou grupo, a subdescrição vale apenas para a placa daquele lote. Os produtos membros mantêm seus próprios textos.
+- Alterar o título ou salvar as descrições limpa a prévia. Gere outra para conferir o resultado. A data e a hora vêm do relógio local no momento da geração. Ao confirmar o envio à impressora ou ao **Microsoft Print to PDF**, o aplicativo lê novamente o relógio uma única vez para todas as páginas e cópias. A **Data de venda** é independente.
+- No histórico, **Carregar cópia do lote** recupera o layout, o título e os textos das placas. Entradas anteriores à inclusão do título abrem com a caixa vazia. Reimprimir registra um novo envio com data e hora atualizadas e preserva a entrada original.
+
 ### Criação em massa por planilha
 
 Em **Lote e impressão**, clique em **Criação em massa…**. Escolha um `.xlsx`, `.xls` ou CSV simples, selecione a aba quando houver mais de uma e indique se a primeira linha é cabeçalho. A prévia da placa acompanha a linha atual em zoom reduzido, exibindo toda a largura e metade do comprimento. Ajuste o zoom pelo controle de 50% a 200%; use as barras de rolagem para mover a prévia ampliada e as setas para navegar entre linhas. À direita, confira e corrija as sugestões em **O que vai em cada campo**; em cada campo, escolha manualmente a coluna da planilha ou “não usar”. Só são exibidos os campos usados pelo layout. A tabela abaixo mantém as linhas inválidas visíveis, com o motivo, mas elas não entram no lote.
 
 Na criação em massa, o campo opcional **Setor** pode ser mapeado para uma coluna. Sem essa coluna, a ordem das linhas é mantida. Setores ainda não cadastrados aparecem no final e não são criados automaticamente.
+
+As descrições e subdescrições vêm das células. Para alterá-las, corrija a planilha e recarregue o arquivo. O título pode ser ajustado na própria janela de criação em massa. Título, data e hora de impressão dispensam colunas. Se um layout antigo já definiu um desses nomes como campo personalizado, o aplicativo avisa e mantém o valor da planilha para aquele campo.
 
 O formato é detectado quando possível; use **formato…** para alterá-lo ou resolver uma ambiguidade. Campos de data curta (`início`/`validade` curta) podem usar a mesma coluna de data completa e são exibidos como `dd/MM`. Configure cópias (1 para todas, N para todas ou uma coluna) e a regra de campos vazios. Cada campo pode ser marcado como obrigatório; preço vem obrigatório quando usado pelo layout. Cópias aceitam 1–500 por placa e o lote tem limite de 2.000 placas. Linhas com campo obrigatório vazio, número/data inválido, cópias fora do limite ou texto que não cabe na fonte mínima ficam fora da impressão. Corrija a planilha e clique em **Recarregar**; o aplicativo não edita o arquivo.
 
@@ -33,6 +44,10 @@ O editor usa canvas com arrastar e soltar, alças, camadas e prévia. Cada eleme
 | Campo | Conteúdo |
 |---|---|
 | `{descricao}` | Descrição do produto |
+| `{subdescricao}` | Complemento opcional da placa |
+| `{titulo_oferta}` | Tipo de oferta/promoção do lote |
+| `{data_impressao}` | Data local da prévia ou do envio em `dd/MM/yyyy` |
+| `{hora_impressao}` | Hora local da prévia ou do envio em `HH:mm` (24 horas) |
 | `{codigo}` | Código como veio da origem |
 | `{preco}` | Preço selecionado em reais |
 | `{preco_normal}` | Preço normal do relatório de ofertas |
@@ -57,10 +72,10 @@ O modelo inicial mede **95 × 135 mm**, permitindo quatro placas em A4 com marge
 - Não existe escolha automática do menor preço. O lote aceita uma condição por produto.
 - O preço “de” vem de `Preço Normal`, nunca é inferido do catálogo.
 - Reimportação do mesmo conteúdo é ignorada pelo hash SHA-256. Uma nova exportação atualiza condições de mesma identidade. Registros ausentes na nova exportação não são apagados automaticamente; não se deve interpretar ausência como cancelamento.
-- A validade é checada na data de venda informada, inclusive em reimpressões.
+- A data de venda é registrada no lote. A validade vencida não bloqueia a impressão.
 - O histórico registra os envios à impressora e preserva os dados e o layout usados. Gerar prévias não cria entradas; as atualizações de estado de um mesmo envio ficam na mesma entrada. Alterar um modelo não altera o histórico.
 - A criação em massa lê a planilha somente em memória. Valores de células, caminho/nome do arquivo, aba e contagem de linhas não são guardados nas tabelas do aplicativo. Linhas descartadas também não são gravadas no histórico.
-- Entradas de planilha no histórico guardam apenas o snapshot do layout e os valores já resolvidos dos campos mapeados. Elas podem ser reimpressas sem recriar produtos ou reler o arquivo.
+- Entradas de planilha no histórico guardam o layout, os valores resolvidos dos campos mapeados, o título opcional e o instante do envio. Elas podem ser reimpressas sem recriar produtos ou reler o arquivo.
 - **Lembrar para este layout** é opcional e vem desmarcado. Quando ativado, persiste somente nomes de colunas normalizados ligados aos campos do layout e as opções de cópias/campo vazio; não guarda células nem identificação da planilha. O botão **Esquecer mapeamento deste layout** remove essa preferência. Excluir o layout também apaga o mapeamento lembrado.
 - “Enviado à fila” não comprova impressão física. Confirme o papel na impressora.
 - Texto que não cabe na fonte mínima bloqueia a geração para evitar corte silencioso.

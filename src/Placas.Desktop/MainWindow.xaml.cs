@@ -247,6 +247,12 @@ public partial class MainWindow : MetroWindow
         previewTimer.Tick += (_, _) => { previewTimer.Stop(); RebuildVisuals(); };
         InitDesigner();
         SaleDate.SelectedDate = DateTime.Today;
+        BatchTemplateBox.SelectionChanged += (_, _) =>
+        {
+            ConfigureOfferTitle(OfferTitleBox, BatchFieldWarning, BatchTemplateBox.SelectedItem as PlateTemplate);
+            InvalidatePreview();
+        };
+        OfferTitleBox.TextChanged += (_, _) => InvalidatePreview();
         BatchGrid.ItemsSource = spreadsheetRows;
         basket.CollectionChanged += (_, _) => { UpdateBatchCount(); RefreshBatchGrid(); };
         UpdateBatchCount();
@@ -269,6 +275,15 @@ public partial class MainWindow : MetroWindow
     }
     private void RefreshBatchGrid()
     {
+        if (spreadsheetBatch is null && !BatchTemplateBox.IsEnabled)
+        {
+            var templates = store.Templates();
+            var previous = BatchTemplateBox.SelectedItem as PlateTemplate;
+            BatchTemplateBox.ItemsSource = templates;
+            BatchTemplateBox.SelectedItem = templates.FirstOrDefault(x => x.Id == previous?.Id) ?? templates.FirstOrDefault();
+        }
+        BatchTemplateBox.IsEnabled = spreadsheetBatch is null;
+        BatchTemplateBox.ToolTip = spreadsheetBatch is null ? null : "O layout foi definido na criação em massa.";
         spreadsheetRows.Clear();
         if (spreadsheetBatch?.ResolvedItems is { } resolved)
         {
@@ -493,7 +508,6 @@ public partial class MainWindow : MetroWindow
             BatchSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             BatchSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             SetBatchSettingPosition(BatchTemplateSetting, 0, 0);
-            SetBatchSettingPosition(BatchDateSetting, 0, 1);
             SetBatchSettingPosition(BatchPaperSetting, 0, 2);
             SetBatchSettingPosition(PageMarginsGroup, 1, 0);
             Grid.SetColumnSpan(PageMarginsGroup, 3);
@@ -506,7 +520,6 @@ public partial class MainWindow : MetroWindow
             BatchSettingsGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2.2, GridUnitType.Star) });
             BatchSettingsGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             SetBatchSettingPosition(BatchTemplateSetting, 0, 0);
-            SetBatchSettingPosition(BatchDateSetting, 0, 1);
             SetBatchSettingPosition(BatchPaperSetting, 0, 2);
             SetBatchSettingPosition(PageMarginsGroup, 0, 3);
             Grid.SetColumnSpan(PageMarginsGroup, 1);
@@ -1191,6 +1204,7 @@ public partial class MainWindow : MetroWindow
         if (spreadsheetBatch is not null)
         {
             spreadsheetBatch = null;
+            unmarkedPlates.Clear();
             RefreshBatchGrid();
         }
         var existing = basket.FirstOrDefault(x => x.Item.Id == item.Id);
@@ -1340,9 +1354,40 @@ public partial class MainWindow : MetroWindow
     private void RefreshTemplates(string? selectedId = null)
     {
         var templates = store.Templates();
-        TemplatesBox.ItemsSource = templates; BatchTemplateBox.ItemsSource = templates;
+        TemplatesBox.ItemsSource = templates;
         TemplatesBox.SelectedItem = templates.FirstOrDefault(x => x.Id == selectedId) ?? templates.FirstOrDefault();
+        if (spreadsheetBatch is not null) return;
+        BatchTemplateBox.ItemsSource = templates;
         BatchTemplateBox.SelectedItem = TemplatesBox.SelectedItem;
+        if (templates.Count == 0) ConfigureOfferTitle(OfferTitleBox, BatchFieldWarning, null);
+    }
+
+    private void SelectBatchSnapshot(PlateTemplate snapshot)
+    {
+        var templates = store.Templates();
+        templates.RemoveAll(template => template.Id == snapshot.Id);
+        templates.Add(snapshot);
+        BatchTemplateBox.ItemsSource = templates;
+        BatchTemplateBox.SelectedItem = snapshot;
+    }
+
+    private static string BatchFieldConflictWarning(PlateTemplate template)
+    {
+        var conflicts = PlateRules.BatchTokens.Where(field => !PlateRules.IsBatchField(template, field))
+            .Select(field => "{" + field + "}").ToList();
+        return conflicts.Count == 0 ? "" :
+            $"Campos personalizados preservados neste layout ({string.Join(", ", conflicts)}). Os valores vêm da planilha.";
+    }
+
+    private static void ConfigureOfferTitle(TextBox box, TextBlock warning, PlateTemplate? template)
+    {
+        box.IsEnabled = template is not null && PlateRules.UsesOfferTitle(template);
+        box.ToolTip = box.IsEnabled ? "Até 40 caracteres para todas as placas do lote."
+            : template is not null && !PlateRules.IsBatchField(template, "titulo_oferta")
+                ? "Neste layout, {titulo_oferta} é um campo personalizado da planilha."
+                : "Para habilitar, insira {titulo_oferta} no layout da placa.";
+        warning.Text = template is null ? "" : BatchFieldConflictWarning(template);
+        warning.Visibility = warning.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
     private void TemplateChanged(object sender, SelectionChangedEventArgs e)
     {
@@ -1808,7 +1853,7 @@ public partial class MainWindow : MetroWindow
         if (marked.Sum(x => x.Copies) > 2000)
             throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
         return batchService.Create(marked.Select(x => new PrintItem(x.Item, x.Copies)), template,
-            DateOnly.FromDateTime(date), preserveBatchOrder ? null : store.Sectors());
+            DateOnly.FromDateTime(date), preserveBatchOrder ? null : store.Sectors(), OfferTitleBox.Text);
     }
     private PrintBatch BuildCurrentBatch()
     {
@@ -1825,15 +1870,22 @@ public partial class MainWindow : MetroWindow
         {
             var marked = all.Where(x => !unmarkedPlates.Contains(x.Values)).ToList();
             if (marked.Count == 0) throw new InvalidOperationException("Marque ao menos uma placa para imprimir.");
-            // Id novo: o histórico não regrava o conteúdo de um Id existente.
-            batch = spreadsheetBatch with { Id = Guid.NewGuid().ToString("N"), CreatedAt = DateTimeOffset.Now, ResolvedItems = marked };
+            batch = spreadsheetBatch with
+            {
+                CreatedAt = DateTimeOffset.Now, ResolvedItems = marked,
+                OfferTitle = PlateRules.OfferTitleFor(spreadsheetBatch.Template, OfferTitleBox.Text)
+            };
         }
-        foreach (var element in batch.Template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
+        ValidatePlateText(batch);
+        return batch;
+    }
+
+    private void ValidatePlateText(PrintBatch batch)
+    {
+        var elements = batch.Template.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)).ToList();
+        foreach (var (data, _) in batch.Plates())
         {
-            var plates = batch.BatchType == "spreadsheet" && batch.ResolvedItems is not null
-                ? batch.ResolvedItems.Select(x => new PlateData(x.Values))
-                : batch.Items.Select(x => PlateData.Catalog(x.Product));
-            foreach (var data in plates)
+            foreach (var element in elements)
             {
                 try { renderer.Element(element, data); }
                 catch (InvalidOperationException ex) when (ex.Message.Contains("não cabe", StringComparison.OrdinalIgnoreCase))
@@ -1843,7 +1895,6 @@ public partial class MainWindow : MetroWindow
                 }
             }
         }
-        return batch;
     }
 
     private async void SpreadsheetBatchClick(object sender, RoutedEventArgs e)
@@ -1888,7 +1939,9 @@ public partial class MainWindow : MetroWindow
         var sheetLabel = new TextBlock { Text = "Aba:", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
         var sheets = new ComboBox { MinWidth = 150, MaxWidth = 240, Margin = new Thickness(0, 0, 14, 0) };
         var layout = new ComboBox { MinWidth = 180, MaxWidth = 280, DisplayMemberPath = "Name", ItemsSource = store.Templates(), Margin = new Thickness(0, 0, 14, 0) };
-        layout.SelectedIndex = 0;
+        layout.SelectedValuePath = nameof(PlateTemplate.Id);
+        layout.SelectedValue = (BatchTemplateBox.SelectedItem as PlateTemplate)?.Id;
+        if (layout.SelectedIndex < 0) layout.SelectedIndex = 0;
         var noHeader = new CheckBox { Content = "A primeira linha não é cabeçalho", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
         optionsRow.Children.Add(sheetLabel);
         optionsRow.Children.Add(sheets);
@@ -1896,6 +1949,14 @@ public partial class MainWindow : MetroWindow
         optionsRow.Children.Add(layout);
         optionsRow.Children.Add(noHeader);
         header.Children.Add(optionsRow);
+        var offerRow = new WrapPanel();
+        var offerTitle = new TextBox { Width = 300, MaxLength = OfferTitleBox.MaxLength, Text = OfferTitleBox.Text };
+        ToolTipService.SetShowOnDisabled(offerTitle, true);
+        var conflictWarning = new TextBlock { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+        offerRow.Children.Add(new Label { Content = "Tipo de oferta/promoção (opcional)", Target = offerTitle });
+        offerRow.Children.Add(offerTitle);
+        offerRow.Children.Add(conflictWarning);
+        header.Children.Add(offerRow);
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
 
@@ -2045,6 +2106,8 @@ public partial class MainWindow : MetroWindow
         };
         recompute = () =>
         {
+            previewGeneration++;
+            create.IsEnabled = false;
             mappingDebounce.Stop();
             mappingDebounce.Start();
         };
@@ -2056,6 +2119,7 @@ public partial class MainWindow : MetroWindow
         {
             if (data is null || layout.SelectedItem is not PlateTemplate template) return;
             selectedTemplate = template;
+            activeFields = SpreadsheetMapper.FieldsFor(template);
             var remembered = store.ColumnMap(template.Id);
             inferred = SpreadsheetMapper.SuggestMappings(headers, inputLines.Take(50).ToList(), activeFields, remembered?.Columns);
             fieldControls.Clear();
@@ -2209,7 +2273,7 @@ public partial class MainWindow : MetroWindow
                 var example = rawText.Length > 0 && values[field] != rawText ? $"{rawText} → {values[field]}" : values[field];
                 controls.Example.Text = string.IsNullOrWhiteSpace(example) ? "Exemplo: —" : $"Exemplo: {example}";
             }
-            var dataPlate = new PlateData(values);
+            var dataPlate = new BatchFields(selectedTemplate, DateTimeOffset.Now, offerTitle.Text.Trim()).ForRow(values);
             try
             {
                 PlateRules.ValidateTemplate(selectedTemplate);
@@ -2271,8 +2335,9 @@ public partial class MainWindow : MetroWindow
             };
             var emptyPolicyValue = emptyPolicy.SelectedIndex == 1 ? EmptyFieldPolicy.PrintBlank : EmptyFieldPolicy.IgnoreLine;
             SpreadsheetResolveSummary summaryResult;
-            var generation = ++previewGeneration;
+            var generation = previewGeneration;
             var templateSnapshot = selectedTemplate;
+            var batchFields = new BatchFields(templateSnapshot, DateTimeOffset.Now, offerTitle.Text.Trim());
             var linesSnapshot = inputLines.ToList();
             try
             {
@@ -2282,7 +2347,7 @@ public partial class MainWindow : MetroWindow
                         new SpreadsheetResolveOptions(copyMode, fixedCopies, copyIndex >= 0 ? copyIndex : null, emptyPolicyValue),
                         row =>
                         {
-                            var plateData = new PlateData(row.Values);
+                            var plateData = batchFields.ForRow(row.Values);
                             foreach (var element in templateSnapshot.Elements.Where(x => !x.IsImage && string.IsNullOrEmpty(x.Shape)))
                             {
                                 var text = PlateRules.Resolve(element.Text, plateData);
@@ -2369,9 +2434,6 @@ public partial class MainWindow : MetroWindow
                 .Where(item => item.index >= firstDataRow && item.cells.Any(value => !string.IsNullOrWhiteSpace(SpreadsheetMapper.CellText(value))))
                 .Select(item => new SpreadsheetLine(item.index + 1, item.cells)).ToList();
             lineIndex = 0;
-            activeFields = selectedTemplate is null
-                ? ["setor"]
-                : PlateRules.FieldsUsed(selectedTemplate).Append("setor").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             loading = false;
             buildFieldControls();
         }
@@ -2432,10 +2494,13 @@ public partial class MainWindow : MetroWindow
         layout.SelectionChanged += (_, _) =>
         {
             selectedTemplate = layout.SelectedItem as PlateTemplate;
-            activeFields = selectedTemplate is null
-                ? ["setor"]
-                : PlateRules.FieldsUsed(selectedTemplate).Append("setor").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            ConfigureOfferTitle(offerTitle, conflictWarning, selectedTemplate);
             if (data is not null) buildFieldControls();
+        };
+        offerTitle.TextChanged += (_, _) =>
+        {
+            previewCanvasHost.Children.Clear();
+            recompute();
         };
         copiesMode.SelectionChanged += (_, _) =>
         {
@@ -2481,9 +2546,13 @@ public partial class MainWindow : MetroWindow
                         sectorMapped)).ToList();
                 if (selected.Count == 0) throw new InvalidOperationException("Selecione ao menos uma linha válida.");
                 if (selected.Sum(x => x.Copies) > 2000) throw new InvalidOperationException("O lote pode conter no máximo 2.000 placas.");
+                var batch = batchService.CreateSpreadsheet(selected, selectedTemplate, SaleDate.SelectedDate is { } date
+                    ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today),
+                    store.Sectors(), sectorMapped, offerTitle.Text);
+                var fields = new BatchFields(batch.Template, batch.CreatedAt, batch.OfferTitle);
                 foreach (var row in resultRows.Where(x => x.Selected && x.IsValid))
                 {
-                    try { customRenderer.Plate(selectedTemplate, new PlateData(row.Resolved.Values)); }
+                    try { customRenderer.Plate(batch.Template, fields.ForRow(row.Resolved.Values)); }
                     catch (InvalidOperationException ex) when (ex.Message.Contains("não cabe", StringComparison.OrdinalIgnoreCase))
                     {
                         row.Selected = false;
@@ -2498,10 +2567,10 @@ public partial class MainWindow : MetroWindow
                     }
                 }
                 if (remember.IsChecked == true) SaveRememberedMap();
-                var batch = batchService.CreateSpreadsheet(selected, selectedTemplate, SaleDate.SelectedDate is { } date
-                    ? DateOnly.FromDateTime(date) : DateOnly.FromDateTime(DateTime.Today),
-                    store.Sectors(), sectorMapped);
                 spreadsheetBatch = batch;
+                unmarkedPlates.Clear();
+                SelectBatchSnapshot(batch.Template);
+                OfferTitleBox.Text = batch.OfferTitle ?? "";
                 basket.Clear();
                 RefreshBatchGrid();
                 InvalidatePreview();
@@ -2534,12 +2603,8 @@ public partial class MainWindow : MetroWindow
         }
 
         window.Content = root;
-        if (layout.SelectedItem is PlateTemplate initialTemplate)
-        {
-            selectedTemplate = initialTemplate;
-            activeFields = PlateRules.FieldsUsed(initialTemplate).Append("setor")
-                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        }
+        selectedTemplate = layout.SelectedItem as PlateTemplate;
+        ConfigureOfferTitle(offerTitle, conflictWarning, selectedTemplate);
         var result = window.ShowDialog();
         if (result == true) PrintClick(this, new RoutedEventArgs());
     }
@@ -2558,6 +2623,9 @@ public partial class MainWindow : MetroWindow
             "condicao" => "Condição",
             "quantidade" => "Quantidade",
             "subdescricao" => "Subdescrição",
+            "titulo_oferta" => "Tipo de oferta/promoção",
+            "data_impressao" => "Data de impressão",
+            "hora_impressao" => "Hora de impressão",
             "familia" => "Família",
             "descricao_familia" => "Descrição da família",
             "setor" => "Setor",
@@ -2576,7 +2644,8 @@ public partial class MainWindow : MetroWindow
     });
     private void PrintClick(object sender, RoutedEventArgs e) => Run(() =>
     {
-        var batch = BuildCurrentBatch(); var paper = Paper();
+        var batch = BuildCurrentBatch();
+        var paper = Paper();
         var dialog = new PrintDialog();
         dialog.PrintTicket.PageMediaSize = new PageMediaSize(PlateRenderer.Dip(paper.Width), PlateRenderer.Dip(paper.Height));
         dialog.PrintTicket.PageOrientation = PageOrientation.Portrait;
@@ -2595,7 +2664,10 @@ public partial class MainWindow : MetroWindow
             Math.Max(paper.Margins.Right, area is null ? 0 : Mm(width - area.OriginWidth - area.ExtentWidth)),
             Math.Max(paper.Margins.Bottom, area is null ? 0 : Mm(height - area.OriginHeight - area.ExtentHeight)),
             Math.Max(paper.Margins.Left, area is null ? 0 : Mm(area.OriginWidth)));
-        var document = renderer.Document(batch, width * 25.4 / 96, height * 25.4 / 96, margins, paper.Gap, CutMarks.IsChecked == true);
+        System.Windows.Documents.FixedDocument Render(PrintBatch source) =>
+            renderer.Document(source, width * 25.4 / 96, height * 25.4 / 96, margins, paper.Gap, CutMarks.IsChecked == true);
+        batch = batch with { CreatedAt = DateTimeOffset.Now };
+        var document = Render(batch);
         DocumentPreview.Document = null;
         currentBatch = batch;
         if (!ReviewPrint(document, $"{dialog.PrintQueue.Name} • {document.Pages.Count} páginas • margens sup/dir/inf/esq {margins.Top:0.#}/{margins.Right:0.#}/{margins.Bottom:0.#}/{margins.Left:0.#} mm"))
@@ -2603,6 +2675,16 @@ public partial class MainWindow : MetroWindow
             DocumentPreview.Document = document;
             return;
         }
+        var previewTime = batch.CreatedAt;
+        batch = batch.ForSubmission(DateTimeOffset.Now);
+        // A conferência pode atravessar um minuto ou a meia-noite.
+        if (previewTime.Date != batch.CreatedAt.Date || previewTime.Hour != batch.CreatedAt.Hour
+            || previewTime.Minute != batch.CreatedAt.Minute)
+        {
+            ValidatePlateText(batch);
+            document = Render(batch);
+        }
+        currentBatch = batch;
         store.SaveHistory(batch, "Envio iniciado", dialog.PrintQueue.Name);
         try
         {
@@ -2669,16 +2751,16 @@ public partial class MainWindow : MetroWindow
         var window = new Window
         {
             Owner = this, Title = "Editar descrições",
-            Width = 480, Height = 390, MinWidth = 420, MinHeight = 300,
+            Width = 480, Height = 470, MinWidth = 420, MinHeight = 300,
             WindowStartupLocation = WindowStartupLocation.CenterOwner
         };
         var panel = new StackPanel { Margin = new Thickness(14) };
-        var isFamilyPlate = original.Id.StartsWith("family:", StringComparison.Ordinal);
-        var isGroupPlate = original.Id.StartsWith("group:", StringComparison.Ordinal)
-            && original.Code.StartsWith("grupo:", StringComparison.Ordinal);
         panel.Children.Add(new TextBlock { Text = "Descrição do produto / placa", Margin = new Thickness(0, 5, 0, 2) });
         var productDescription = new TextBox { Text = original.Description };
         panel.Children.Add(productDescription);
+        panel.Children.Add(new TextBlock { Text = "Subdescrição (opcional)", Margin = new Thickness(0, 10, 0, 2) });
+        var subDescription = new TextBox { Text = original.SubDescription ?? "" };
+        panel.Children.Add(subDescription);
         panel.Children.Add(new TextBlock { Text = "Descrição da família", Margin = new Thickness(0, 10, 0, 2) });
         var familyDescription = new TextBox
         {
@@ -2697,7 +2779,10 @@ public partial class MainWindow : MetroWindow
         panel.Children.Add(groupDescription);
         panel.Children.Add(new TextBlock
         {
-            Text = "A descrição do produto é salva no cadastro. As descrições da família e do grupo são compartilhadas com os itens correspondentes.",
+            Text = (BatchService.IsAggregatePlate(original)
+                ? "A subdescrição vale somente para esta placa no lote. "
+                : "A descrição e a subdescrição do produto são salvas no cadastro. ")
+                + "As descrições da família e do grupo são compartilhadas com os itens correspondentes.",
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 10),
             Foreground = (Brush)System.Windows.Application.Current.Resources["TextSecondaryBrush"]
         });
@@ -2708,58 +2793,10 @@ public partial class MainWindow : MetroWindow
         cancel.Click += (_, _) => window.DialogResult = false;
         save.Click += (_, _) => Run(() =>
         {
-            var description = productDescription.Text.Trim();
-            if (description.Length == 0) throw new InvalidOperationException("A descrição do produto não pode ficar vazia.");
-
-            var revisedFamilyDescription = familyDescription.Text.Trim();
-            var updateFamily = familyDescription.IsEnabled
-                && revisedFamilyDescription.Length > 0
-                && revisedFamilyDescription != original.FamilyDescription;
-            if (updateFamily)
-                store.SaveFamily(new FamilyInfo(original.Family!, revisedFamilyDescription));
-
-            var revisedGroupDescription = groupDescription.Text.Trim();
-            if (groupDescription.IsEnabled && revisedGroupDescription.Length == 0)
-                throw new InvalidOperationException("A descrição do grupo não pode ficar vazia.");
-            var updateGroup = groupDescription.IsEnabled
-                && revisedGroupDescription != original.GroupDescription;
-            if (updateGroup)
-                store.SaveGroupDescription(original.GroupCode!, revisedGroupDescription);
-
-            if (!isFamilyPlate && !isGroupPlate)
-                store.SaveItem(original with
-                {
-                    Description = description,
-                    GroupDescription = updateGroup ? revisedGroupDescription : original.GroupDescription
-                });
-
-            var familyKey = updateFamily ? FamilyCode.Key(original.Family!) : null;
-            var groupKey = updateGroup ? FamilyCode.Key(original.GroupCode!) : null;
-            foreach (var batchRow in basket)
-            {
-                var item = batchRow.Item;
-                var sameFamily = familyKey is not null && !string.IsNullOrWhiteSpace(item.Family)
-                    && FamilyCode.Key(item.Family) == familyKey;
-                var sameGroup = groupKey is not null && item.Source == SourceKind.Promotion
-                    && !string.IsNullOrWhiteSpace(item.GroupCode) && FamilyCode.Key(item.GroupCode) == groupKey;
-                if (item.Id == original.Id)
-                    item = item with { Description = description };
-                if (sameFamily)
-                {
-                    if (item.Id.StartsWith("family:", StringComparison.Ordinal)
-                        && item.Description == item.FamilyDescription)
-                        item = item with { Description = revisedFamilyDescription };
-                    item = item with { FamilyDescription = revisedFamilyDescription };
-                }
-                if (sameGroup)
-                {
-                    if (item.Id.StartsWith("group:", StringComparison.Ordinal) && item.Code.StartsWith("grupo:", StringComparison.Ordinal))
-                        item = item with { Description = revisedGroupDescription, FamilyDescription = revisedGroupDescription };
-                    item = item with { GroupDescription = revisedGroupDescription };
-                }
-                if (item.Id == original.Id || sameFamily || sameGroup)
-                    batchRow.Item = item;
-            }
+            var revised = BatchService.EditDescriptions(store, basket.Select(entry => entry.Item), original,
+                productDescription.Text, subDescription.Text, familyDescription.Text, groupDescription.Text);
+            for (var index = 0; index < basket.Count; index++)
+                basket[index].Item = revised[index];
 
             RefreshBatchGrid();
             InvalidatePreview();
@@ -2775,11 +2812,12 @@ public partial class MainWindow : MetroWindow
     });
     private void ClearBatchClick(object sender, RoutedEventArgs e)
     {
-        if (basket.Count == 0 && spreadsheetBatch is null) return;
         if (basket.Count > 1 && MessageBox.Show(this, $"Remover todos os {basket.Count} itens do lote?", "Limpar lote",
             MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         basket.Clear();
         spreadsheetBatch = null;
+        unmarkedPlates.Clear();
+        OfferTitleBox.Clear();
         preserveBatchOrder = false;
         RefreshBatchGrid();
         InvalidatePreview();
@@ -2811,6 +2849,7 @@ public partial class MainWindow : MetroWindow
         if (basket.Count > 0 && MessageBox.Show(this, "Substituir os itens do lote atual?", "Carregar histórico", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         basket.Clear();
         spreadsheetBatch = null;
+        unmarkedPlates.Clear();
         preserveBatchOrder = true;
         if (history.Batch.BatchType == "spreadsheet")
         {
@@ -2823,10 +2862,10 @@ public partial class MainWindow : MetroWindow
             foreach (var item in history.Batch.Items) basket.Add(new(item.Product, item.Copies));
         }
         RefreshBatchGrid();
-        var templates = store.Templates();
         var snapshot = JsonSerializer.Deserialize<PlateTemplate>(JsonSerializer.Serialize(history.Batch.Template))!;
         snapshot.Id = Guid.NewGuid().ToString("N"); snapshot.Name += " (histórico)";
-        templates.Add(snapshot); BatchTemplateBox.ItemsSource = templates; BatchTemplateBox.SelectedItem = snapshot;
+        SelectBatchSnapshot(snapshot);
+        OfferTitleBox.Text = history.Batch.OfferTitle ?? "";
         SaleDate.SelectedDate = DateTime.Today; InvalidatePreview(); Tabs.SelectedIndex = 2;
     });
     private void BackupClick(object sender, RoutedEventArgs e) => Run(() =>

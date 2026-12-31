@@ -230,7 +230,7 @@
             <Border Grid.Column="0" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Margin="0,0,8,0">
               <StackPanel Margin="0">
                 <Button Click="AddTextElementClick" local:IconButton.Icon="{StaticResource IconText}" AutomationProperties.Name="Adicionar caixa de texto" Height="44" Margin="0" Padding="0" ToolTip="Adicionar caixa de texto"/>
-                <Button Click="AddFieldElementClick" local:IconButton.Icon="{StaticResource IconField}" AutomationProperties.Name="Adicionar campo do produto" Height="44" Margin="0" Padding="0" ToolTip="Adicionar um campo do produto (descrição, preço, validade...)">
+                <Button Click="AddFieldElementClick" local:IconButton.Icon="{StaticResource IconField}" AutomationProperties.Name="Adicionar campo" Height="44" Margin="0" Padding="0" ToolTip="Adicionar um campo do produto, do lote ou da impressão">
                   <Button.ContextMenu>
                     <ContextMenu>
                       <MenuItem Header="Descrição do produto" Tag="descricao" Click="AddFieldItemClick"/>
@@ -245,6 +245,10 @@
                       <Separator/>
                       <MenuItem Header="Família (código)" Tag="familia" Click="AddFieldItemClick"/>
                       <MenuItem Header="Descrição da família" Tag="descricao_familia" Click="AddFieldItemClick"/>
+                      <Separator/>
+                      <MenuItem Header="Tipo de oferta/promoção" Tag="titulo_oferta" Click="AddFieldItemClick"/>
+                      <MenuItem Header="Data de impressão" Tag="data_impressao" Click="AddFieldItemClick"/>
+                      <MenuItem Header="Hora de impressão" Tag="hora_impressao" Click="AddFieldItemClick"/>
                     </ContextMenu>
                   </Button.ContextMenu>
                 </Button>
@@ -361,7 +365,7 @@
                                  VerticalScrollBarVisibility="Auto" TextChanged="TextContentChanged"
                                  SelectionChanged="TextSelectionChanged" PreviewKeyDown="TextContentPreviewKeyDown"/>
                         <TextBlock x:Name="TextHint" Foreground="#B42318" FontSize="11" TextWrapping="Wrap"/>
-                        <ComboBox x:Name="FieldInsertBox" SelectionChanged="FieldInsertChanged" ToolTip="Insere um campo do produto na posição do cursor">
+                        <ComboBox x:Name="FieldInsertBox" SelectionChanged="FieldInsertChanged" ToolTip="Insere um campo na posição do cursor">
                           <ComboBoxItem Content="Inserir campo…" IsSelected="True"/>
                           <ComboBoxItem Content="Descrição" Tag="descricao"/>
                           <ComboBoxItem Content="Subdescrição" Tag="subdescricao"/>
@@ -376,6 +380,9 @@
                           <ComboBoxItem Content="Código" Tag="codigo"/>
                           <ComboBoxItem Content="Família" Tag="familia"/>
                           <ComboBoxItem Content="Descrição da família" Tag="descricao_familia"/>
+                          <ComboBoxItem Content="Tipo de oferta/promoção" Tag="titulo_oferta"/>
+                          <ComboBoxItem Content="Data de impressão" Tag="data_impressao"/>
+                          <ComboBoxItem Content="Hora de impressão" Tag="hora_impressao"/>
                         </ComboBox>
                         <Button Content="Adicionar campo personalizado…" local:IconButton.Icon="{StaticResource IconPlus}" Margin="0,4,0,0" Click="AddCustomFieldClick"/>
                         <TextBlock Text="Fonte e tamanho" FontSize="11" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,6,0,0"/>
@@ -471,13 +478,21 @@
                   <ColumnDefinition Width="2.2*"/>
                 </Grid.ColumnDefinitions>
                 <Grid.RowDefinitions><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                  <StackPanel x:Name="BatchTemplateSetting">
-                  <TextBlock Text="Layout da placa" Style="{StaticResource GroupLabel}"/>
-                  <ComboBox x:Name="BatchTemplateBox" DisplayMemberPath="Name"/>
-                </StackPanel>
-                <StackPanel x:Name="BatchDateSetting" Grid.Column="1">
-                  <TextBlock Text="Data de venda" Style="{StaticResource GroupLabel}"/>
-                  <DatePicker x:Name="SaleDate" Margin="3"/>
+                <StackPanel x:Name="BatchTemplateSetting" Grid.ColumnSpan="2">
+                  <UniformGrid Columns="2">
+                    <StackPanel>
+                      <TextBlock Text="Layout da placa" Style="{StaticResource GroupLabel}"/>
+                      <ComboBox x:Name="BatchTemplateBox" DisplayMemberPath="Name" ToolTipService.ShowOnDisabled="True"/>
+                    </StackPanel>
+                    <StackPanel>
+                      <TextBlock Text="Data de venda" Style="{StaticResource GroupLabel}"/>
+                      <DatePicker x:Name="SaleDate" Margin="3"/>
+                    </StackPanel>
+                  </UniformGrid>
+                  <TextBlock Text="Tipo de oferta/promoção (opcional)" Style="{StaticResource GroupLabel}" TextWrapping="Wrap"/>
+                  <TextBox x:Name="OfferTitleBox" MaxLength="40" IsEnabled="False" ToolTipService.ShowOnDisabled="True"
+                           AutomationProperties.Name="Tipo de oferta/promoção (opcional)"/>
+                  <TextBlock x:Name="BatchFieldWarning" TextWrapping="Wrap" Margin="4,0" Visibility="Collapsed"/>
                 </StackPanel>
                 <StackPanel x:Name="BatchPaperSetting" Grid.Column="2">
                   <TextBlock Text="Papel" Style="{StaticResource GroupLabel}"/>
@@ -502,7 +517,7 @@
               <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button Padding="8,4" Content="Criação em massa…" local:IconButton.Icon="{StaticResource IconUpload}" Click="SpreadsheetBatchClick" ToolTip="Criar placas a partir de um arquivo Excel ou CSV"/>
-                  <Button Padding="8,4" Content="Editar descrição" local:IconButton.Icon="{StaticResource IconEdit}" Click="EditBatchDescriptionClick" ToolTip="Altera a descrição do produto, da família ou do grupo selecionado"/>
+                  <Button Padding="8,4" Content="Editar descrição" local:IconButton.Icon="{StaticResource IconEdit}" Click="EditBatchDescriptionClick" ToolTip="Altera a descrição e a subdescrição da placa selecionada"/>
                   <Button Style="{StaticResource DangerButton}" Padding="8,4" Content="Remover destacados" local:IconButton.Icon="{StaticResource IconDelete}" Click="RemoveBatchItemClick" ToolTip="Remove as linhas destacadas do lote. Atalho: Delete"/>
                   <Button Padding="8,4" Content="Limpar lote" local:IconButton.Icon="{StaticResource IconX}" Click="ClearBatchClick"/>
                 </StackPanel>
@@ -581,7 +596,7 @@
             </WrapPanel>
           </StackPanel>
           <DataGrid x:Name="HistoryGrid" IsReadOnly="True" SelectionMode="Single" RowStyle="{StaticResource GridRowStyle}"><DataGrid.Columns>
-            <DataGridTextColumn Header="Data" Binding="{Binding CreatedAt, StringFormat='dd/MM/yyyy HH:mm'}" Width="150"/><DataGridTextColumn Header="Estado" Binding="{Binding Status}" Width="180"/>
+            <DataGridTextColumn Header="Data" Binding="{Binding Batch.CreatedAt, StringFormat='dd/MM/yyyy HH:mm'}" Width="150"/><DataGridTextColumn Header="Estado" Binding="{Binding Status}" Width="180"/>
             <DataGridTextColumn Header="Layout" Binding="{Binding Batch.Template.Name}" Width="200"/><DataGridTextColumn Header="Detalhes" Binding="{Binding Detail}" Width="*"/>
           </DataGrid.Columns></DataGrid>
         </DockPanel>

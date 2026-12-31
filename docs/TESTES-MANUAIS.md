@@ -24,7 +24,7 @@ Build automatizado não comprova comportamento do driver ou saída física. Exec
 20. Gerar PDF usando Microsoft Print to PDF e comparar com a prévia.
 21. Cancelar no diálogo e na revisão: não deve enviar nada à fila.
 22. Consultar histórico, mudar o modelo original e carregar o lote antigo: layout antigo deve ser preservado.
-23. Tentar reimpressão com data posterior à validade: deve bloquear.
+23. Reimprimir com data de venda posterior à validade. Conferir que o envio continua disponível e usa o relógio local para a data e a hora de impressão.
 24. Gerar backup manual e testar restauração em uma cópia da instalação conforme README.
 25. No editor de layouts, usar Ctrl+clique ou Shift+clique na placa e na lista de camadas para selecionar vários elementos; arrastar e usar Delete/duplicar deve operar sobre todos os selecionados.
 26. Selecionar um elemento, alterar Rotação (graus), salvar o layout e conferir que o ângulo permanece após fechar e reabrir, inclusive na prévia de impressão.
@@ -69,5 +69,17 @@ Build automatizado não comprova comportamento do driver ou saída física. Exec
 63. Em Criação em massa, mapear uma coluna opcional Setor. Conferir setores conhecidos na ordem, desconhecidos no final e sem cadastro automático. Remover o mapeamento e confirmar que as linhas permanecem na ordem original.
 64. Na criação em massa, usar célula vazia na coluna Setor e confirmar que a linha fica “Sem setor”, sem ser ignorada pela política de campos vazios.
 65. Inspecionar o SQLite após migração: `user_version=3`, tabelas `sectors` e `product_sectors`, produtos/layouts/histórico preservados e vínculos por código normalizado.
+
+### Campos do lote e edição de textos
+
+66. Criar um layout com `{titulo_oferta}`, `{subdescricao}`, `{data_impressao}` e `{hora_impressao}`. Inserir os três novos campos pelo menu de campos e também por **Inserir campo…** em um texto formatado. Salvar e reabrir. Conferir ícones, posição, tamanho e formatação.
+67. Em **Lote e impressão**, escolher um layout sem os campos novos. Conferir o resultado habitual e a caixa de título desabilitada com a explicação ao passar o mouse. Escolher o layout do passo 66 e conferir que a caixa fica habilitada. Gerar prévia com título vazio, com 40 caracteres e tentar colar um 41º. Conferir que o limite é respeitado, que o título vazio não imprime texto e que o preenchido aparece em todas as placas.
+68. Gerar prévia e mudar o título. Conferir que a prévia desaparece. Acionar **Limpar lote**, inclusive após remover a última placa, e verificar que o título é apagado. Usar caixas pequenas para título, subdescrição, data e hora. Conferir redução da fonte e bloqueio com “não cabe” se o tamanho mínimo for insuficiente.
+69. Adicionar produtos de vários setores, desmarcar um deles e gerar prévia. Pelo botão **Editar descrição**, preencher a subdescrição de outro produto e salvar. Conferir que a prévia é invalidada, a seleção para impressão e os setores permanecem e o novo texto aparece no cadastro e na próxima prévia. Reimportar um relatório atualizado do mesmo código e verificar que o texto continua. Repetir por duplo clique apagando a subdescrição.
+70. Criar placas de família e de grupo com produtos que tenham subdescrições diferentes. Editar e depois apagar a subdescrição de cada placa. Conferir os membros no lote e no cadastro, sem alterações. Imprimir e carregar a cópia para conferir os textos específicos das placas.
+71. Escolher uma data de venda diferente de hoje. Gerar prévia com várias páginas e cópias e conferir a hora local da geração. Em **Imprimir / PDF**, aguardar a virada do minuto na conferência final e confirmar. Verificar no PDF e na impressora o mesmo `dd/MM/yyyy` e `HH:mm` de envio em todas as placas, a ordem por setor e a ausência das desmarcadas. Conferir o mesmo minuto no histórico.
+72. Usar **Carregar cópia do lote** após a virada de outro minuto. Conferir título, textos e ordem. Reimprimir e verificar novo horário e nova entrada, preservando a anterior. Abrir também uma entrada antiga sem título com a caixa inicialmente preenchida e conferir que ela fica vazia.
+73. Repetir com **Criação em massa**. Verificar que título, data e hora não pedem coluna, que a prévia reflete o título e que a subdescrição vem da célula. Cancelar o diálogo de impressão e tentar editar a linha pelo botão e por duplo clique. Conferir o aviso. Desmarcar uma placa, alterar as cópias de outra e o título, gerar prévia e imprimir. A placa desmarcada deve continuar ausente. Recarregar o histórico sem a planilha original.
+74. Importar um layout JSON com `"CustomFields": ["titulo_oferta", "data_impressao", "hora_impressao"]` e os respectivos campos no texto. Conferir o aviso, o título automático desabilitado e as três colunas mapeáveis. Usar valores distintos dos do relógio e verificar que prévia, PDF, reimpressão e exportação do layout preservam os campos personalizados.
 
 Registrar versão do Windows, modelo/driver da impressora, papel, resultado e eventuais ajustes necessários.
