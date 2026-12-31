@@ -55,6 +55,9 @@ public partial class MainWindow
     {
         ["descricao"] = ("{descricao}", 85, 22, 24, true),
         ["subdescricao"] = ("{subdescricao}", 85, 9, 12, false),
+        ["titulo_oferta"] = ("{titulo_oferta}", 85, 18, 28, true),
+        ["data_impressao"] = ("{data_impressao}", 36, 7, 11, false),
+        ["hora_impressao"] = ("{hora_impressao}", 22, 7, 11, false),
         ["preco"] = ("{preco}", 80, 30, 60, true),
         ["preco_normal"] = ("De {preco_normal}", 60, 8, 14, false),
         ["validade"] = ("Válido até {validade}", 85, 8, 10, false),
@@ -179,9 +182,10 @@ public partial class MainWindow
         if (editing is null) return;
         PlateLayer.Children.Clear(); designVisuals.Clear();
         PlateLayer.Background = SafeBrush(editing.Background) ?? Brushes.White;
+        var data = DesignData(editing);
         foreach (var element in DrawOrder(editing))
         {
-            var visual = BuildVisual(element);
+            var visual = BuildVisual(element, data);
             if (visual is null) continue;
             Canvas.SetLeft(visual, ToDip(element.X)); Canvas.SetTop(visual, ToDip(element.Y));
             PlateLayer.Children.Add(visual); designVisuals[element] = visual;
@@ -190,9 +194,12 @@ public partial class MainWindow
             PlateLayer.Children.Add(new Rectangle { Width = PlateLayer.Width, Height = PlateLayer.Height, Fill = gridBrush, IsHitTestVisible = false });
     }
 
-    private Border? BuildVisual(PlateElement element)
+    private PlateData DesignData(PlateTemplate template) =>
+        new BatchFields(template, DateTimeOffset.Now, "OFERTA").ForProduct(designItem);
+
+    private Border? BuildVisual(PlateElement element, PlateData data)
     {
-        try { return renderer.Element(element, designItem, placeholders: true); }
+        try { return renderer.Element(element, data, placeholders: true); }
         catch (Exception ex) when (ex is FormatException or InvalidOperationException or NotSupportedException)
         {
             App.Log(ex);
@@ -207,7 +214,7 @@ public partial class MainWindow
         var index = PlateLayer.Children.IndexOf(old);
         PlateLayer.Children.RemoveAt(index);
         designVisuals.Remove(element);
-        var visual = BuildVisual(element);
+        var visual = BuildVisual(element, DesignData(editing));
         if (visual is null) return;
         Canvas.SetLeft(visual, ToDip(element.X)); Canvas.SetTop(visual, ToDip(element.Y));
         PlateLayer.Children.Insert(index, visual);
@@ -709,6 +716,12 @@ public partial class MainWindow
             var name = new string(box.Text.Trim().ToLowerInvariant()
                 .Where(c => char.IsLetterOrDigit(c) || c == '_').ToArray());
             if (name.Length == 0) return;
+            if (PlateRules.IsBatchField(editing!, name))
+            {
+                MessageBox.Show(dialog, $"O nome {{{name}}} é reservado para o lote. Escolha outro nome.",
+                    "Campo personalizado", MessageBoxButton.OK, MessageBoxImage.Information);
+                return;
+            }
             editing!.CustomFields ??= [];
             if (!editing.CustomFields.Contains(name, StringComparer.OrdinalIgnoreCase))
                 editing.CustomFields.Add(name);
@@ -1055,9 +1068,12 @@ public partial class MainWindow
 
     private void UpdateTextHint()
     {
+        if (editing is null) return;
+        var allowed = PlateRules.AllowedFields(editing);
         var unknown = Regex.Matches(TextContentBox.Text, @"\{([^{}]+)\}").Select(m => m.Groups[1].Value)
-            .Where(token => !PlateRules.Tokens.Contains(token)).Distinct().ToList();
-        TextHint.Text = unknown.Count == 0 ? "" : "Campo desconhecido: " + string.Join(", ", unknown.Select(t => "{" + t + "}"));
+            .Where(token => !allowed.Contains(token)).Distinct().ToList();
+        TextHint.Text = unknown.Count == 0 ? BatchFieldConflictWarning(editing)
+            : "Campo desconhecido: " + string.Join(", ", unknown.Select(t => "{" + t + "}"));
     }
 
     private void ApplyToSelected(Action<PlateElement> change, bool coalesce = false)

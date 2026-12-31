@@ -225,6 +225,10 @@ public sealed record SpreadsheetResolveSummary(
 
 public static class SpreadsheetMapper
 {
+    public static List<string> FieldsFor(PlateTemplate template) =>
+        PlateRules.FieldsUsed(template).Where(field => !PlateRules.IsBatchField(template, field))
+            .Append("setor").Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
     private static readonly CultureInfo Pt = CultureInfo.GetCultureInfo("pt-BR");
     public static readonly IReadOnlyDictionary<string, string[]> Synonyms =
         new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase)
@@ -608,8 +612,61 @@ public static class SpreadsheetMapper
 
 public sealed class BatchService
 {
+    public static bool IsAggregatePlate(PriceItem item) =>
+        item.Id.StartsWith("family:", StringComparison.Ordinal) || IsGroupPlate(item);
+
+    private static bool IsGroupPlate(PriceItem item) =>
+        item.Id.StartsWith("group:", StringComparison.Ordinal) && item.Code.StartsWith("grupo:", StringComparison.Ordinal);
+
+    public static List<PriceItem> EditDescriptions(IStore store, IEnumerable<PriceItem> items,
+        PriceItem original, string description, string? subDescription, string? familyDescription, string? groupDescription)
+    {
+        description = description.Trim();
+        if (description.Length == 0) throw new InvalidOperationException("A descrição do produto não pode ficar vazia.");
+        subDescription = string.IsNullOrWhiteSpace(subDescription) ? null : subDescription.Trim();
+        familyDescription = familyDescription?.Trim();
+        groupDescription = groupDescription?.Trim() ?? "";
+        var updateFamily = !string.IsNullOrWhiteSpace(original.Family) && !string.IsNullOrEmpty(familyDescription)
+            && familyDescription != original.FamilyDescription;
+        var updateGroup = original.Source == SourceKind.Promotion && !string.IsNullOrWhiteSpace(original.GroupCode)
+            && groupDescription != (original.GroupDescription ?? "");
+        if (updateGroup && groupDescription.Length == 0)
+            throw new InvalidOperationException("A descrição do grupo não pode ficar vazia.");
+
+        if (updateFamily) store.SaveFamily(new FamilyInfo(original.Family!, familyDescription!));
+        if (updateGroup) store.SaveGroupDescription(original.GroupCode!, groupDescription);
+        if (!IsAggregatePlate(original))
+            store.SaveItem(original with
+            {
+                Description = description, SubDescription = subDescription,
+                GroupDescription = updateGroup ? groupDescription : original.GroupDescription
+            });
+
+        var familyKey = updateFamily ? FamilyCode.Key(original.Family!) : null;
+        var groupKey = updateGroup ? FamilyCode.Key(original.GroupCode!) : null;
+        return items.Select(item =>
+        {
+            if (item.Id == original.Id)
+                item = item with { Description = description, SubDescription = subDescription };
+            if (familyKey is not null && !string.IsNullOrWhiteSpace(item.Family) && FamilyCode.Key(item.Family) == familyKey)
+            {
+                if (item.Id.StartsWith("family:", StringComparison.Ordinal) && item.Description == item.FamilyDescription)
+                    item = item with { Description = familyDescription! };
+                item = item with { FamilyDescription = familyDescription };
+            }
+            if (groupKey is not null && item.Source == SourceKind.Promotion
+                && !string.IsNullOrWhiteSpace(item.GroupCode) && FamilyCode.Key(item.GroupCode) == groupKey)
+            {
+                if (IsGroupPlate(item))
+                    item = item with { Description = groupDescription, FamilyDescription = groupDescription };
+                item = item with { GroupDescription = groupDescription };
+            }
+            return item;
+        }).ToList();
+    }
+
     public PrintBatch Create(IEnumerable<PrintItem> selection, PlateTemplate template, DateOnly saleDate,
-        IReadOnlyList<SectorInfo>? sectors = null)
+        IReadOnlyList<SectorInfo>? sectors = null, string? offerTitle = null)
     {
         PlateRules.ValidateTemplate(template);
         var items = selection.ToList();
@@ -649,7 +706,8 @@ public sealed class BatchService
             DateTimeOffset.Now,
             saleDate,
             snapshot,
-            ordered
+            ordered,
+            OfferTitle: PlateRules.OfferTitleFor(snapshot, offerTitle)
         );
     }
 
@@ -658,7 +716,8 @@ public sealed class BatchService
         PlateTemplate template,
         DateOnly saleDate,
         IReadOnlyList<SectorInfo>? sectors = null,
-        bool sortBySector = false)
+        bool sortBySector = false,
+        string? offerTitle = null)
     {
         PlateRules.ValidateTemplate(template);
         var valid = rows.Where(x => x.Issues.Count == 0).ToList();
@@ -679,7 +738,7 @@ public sealed class BatchService
                 .ThenBy(x => x.Values.TryGetValue("descricao", out var description) ? description : "", StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
         return new PrintBatch(Guid.NewGuid().ToString("N"), DateTimeOffset.Now, saleDate,
-            snapshot, [], "spreadsheet", resolved);
+            snapshot, [], "spreadsheet", resolved, PlateRules.OfferTitleFor(snapshot, offerTitle));
     }
 }
 

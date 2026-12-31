@@ -298,9 +298,7 @@ public sealed class PlateRenderer
         var (columns, rows) = Pagination.Grid(widthMm, heightMm, margins, gapMm, batch.Template);
         var document = new FixedDocument();
         document.DocumentPaginator.PageSize = new Size(Dip(widthMm), Dip(heightMm));
-        var products = batch.BatchType == "spreadsheet" && batch.ResolvedItems is not null
-            ? batch.ResolvedItems.SelectMany(x => Enumerable.Repeat(new PlateData(x.Values), x.Copies)).ToArray()
-            : batch.Items.SelectMany(x => Enumerable.Repeat(PlateData.Catalog(x.Product), x.Copies)).ToArray();
+        var products = batch.Plates().SelectMany(plate => Enumerable.Repeat(plate.Data, plate.Copies)).ToArray();
         var capacity = columns * rows;
         for (var offset = 0; offset < products.Length; offset += capacity)
         {
