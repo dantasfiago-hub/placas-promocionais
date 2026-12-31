@@ -860,8 +860,9 @@ public class CoreTests
         {
             Elements = [
                 new() { Text = "{titulo_oferta}", Width = 80, Height = 10, FontSize = 48, MinFontSize = 9 },
-                new() { Text = "{data_impressao} {hora_impressao}", Width = 80, Height = 10, FontSize = 12, Y = 55,
-                    TextStyles = [new() { Start = 0, Length = 16, Bold = true }] }
+                new() { Text = "{data_impressao} {hora_impressao}", Width = 80, Height = 10, FontSize = 12, Y = 55 },
+                new() { Text = "{data_impressao} {hora_impressao}", Width = 80, Height = 10, FontSize = 12, Y = 70,
+                    Bold = false, TextStyles = [new() { Start = 0, Length = 16, Bold = true }] }
             ]
         };
         var service = new BatchService();
@@ -880,6 +881,12 @@ public class CoreTests
             Assert.Equal("Feira", texts[0].Text);
             Assert.InRange(texts[0].FontSize, 9, 47);
             Assert.Equal("03/02/2027 04:05", texts[1].Text);
+            var runs = texts[2].Inlines.OfType<System.Windows.Documents.Run>().ToList();
+            Assert.Equal("03/02/2027 04:05", string.Concat(runs.Select(run => run.Text)));
+            Assert.Equal(System.Windows.FontWeights.Bold, Assert.Single(runs, run => run.Text == "03/02/2027").FontWeight);
+            Assert.Equal(System.Windows.FontWeights.Normal, Assert.Single(runs, run => run.Text == "04:05").FontWeight);
+            texts[2].Measure(new System.Windows.Size(texts[2].Width, double.PositiveInfinity));
+            Assert.True(texts[2].DesiredSize.Height > 0);
         }
         var blank = batch with { OfferTitle = null };
         Assert.Null(renderer.Element(batch.Template.Elements[0], Assert.Single(blank.Plates()).Data));
